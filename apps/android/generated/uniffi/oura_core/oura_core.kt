@@ -666,6 +666,12 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 internal interface UniffiCallbackInterfaceBleWriterMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`data`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceLiveHrListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`stage`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceLiveHrListenerMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`beat`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceSyncProgressListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`stage`: RustBuffer.ByValue,`bytesLeft`: Long,`eventsSynced`: Int,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -681,6 +687,25 @@ internal open class UniffiVTableCallbackInterfaceBleWriter(
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceBleWriter) {
         `write` = other.`write`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+@Structure.FieldOrder("onStage", "onBeat", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceLiveHrListener(
+    @JvmField internal var `onStage`: UniffiCallbackInterfaceLiveHrListenerMethod0? = null,
+    @JvmField internal var `onBeat`: UniffiCallbackInterfaceLiveHrListenerMethod1? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `onStage`: UniffiCallbackInterfaceLiveHrListenerMethod0? = null,
+        `onBeat`: UniffiCallbackInterfaceLiveHrListenerMethod1? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceLiveHrListener(`onStage`,`onBeat`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceLiveHrListener) {
+        `onStage` = other.`onStage`
+        `onBeat` = other.`onBeat`
         `uniffiFree` = other.`uniffiFree`
     }
 
@@ -776,9 +801,6 @@ internal open class UniffiVTableCallbackInterfaceSyncProgressListener(
 
 
 
-
-
-
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -790,6 +812,7 @@ internal interface UniffiLib : Library {
                 uniffiCheckContractApiVersion(lib)
                 uniffiCheckApiChecksums(lib)
                 uniffiCallbackInterfaceBleWriter.register(lib)
+                uniffiCallbackInterfaceLiveHrListener.register(lib)
                 uniffiCallbackInterfaceSyncProgressListener.register(lib)
                 }
         }
@@ -806,17 +829,31 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_oura_core_fn_constructor_ringsession_new(`writer`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
+    fun uniffi_oura_core_fn_method_ringsession_cancel(`ptr`: Pointer,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_oura_core_fn_method_ringsession_live_heart_rate(`ptr`: Pointer,`keyHex`: RustBuffer.ByValue,`maxSeconds`: Int,`listener`: Long,
+    ): Long
     fun uniffi_oura_core_fn_method_ringsession_push_frame(`ptr`: Pointer,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_oura_core_fn_method_ringsession_sync(`ptr`: Pointer,`dbPath`: RustBuffer.ByValue,`keyHex`: RustBuffer.ByValue,`progress`: Long,
     ): Long
     fun uniffi_oura_core_fn_init_callback_vtable_blewriter(`vtable`: UniffiVTableCallbackInterfaceBleWriter,
     ): Unit
+    fun uniffi_oura_core_fn_init_callback_vtable_livehrlistener(`vtable`: UniffiVTableCallbackInterfaceLiveHrListener,
+    ): Unit
     fun uniffi_oura_core_fn_init_callback_vtable_syncprogresslistener(`vtable`: UniffiVTableCallbackInterfaceSyncProgressListener,
     ): Unit
+    fun uniffi_oura_core_fn_func_breath_protocols_json(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_oura_core_fn_func_breathe_sessions_json(`dbPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_oura_core_fn_func_core_version(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_oura_core_fn_func_delete_breathe_session(`dbPath`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_oura_core_fn_func_quick_summary_json(`dbPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_oura_core_fn_func_record_breathe_session_json(`dbPath`: RustBuffer.ByValue,`sessionJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_oura_core_fn_func_rmssd(`ibiMs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Double
@@ -934,13 +971,25 @@ internal interface UniffiLib : Library {
     ): Unit
     fun ffi_oura_core_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_oura_core_checksum_func_breath_protocols_json(
+    ): Short
+    fun uniffi_oura_core_checksum_func_breathe_sessions_json(
+    ): Short
     fun uniffi_oura_core_checksum_func_core_version(
     ): Short
+    fun uniffi_oura_core_checksum_func_delete_breathe_session(
+    ): Short
     fun uniffi_oura_core_checksum_func_quick_summary_json(
+    ): Short
+    fun uniffi_oura_core_checksum_func_record_breathe_session_json(
     ): Short
     fun uniffi_oura_core_checksum_func_rmssd(
     ): Short
     fun uniffi_oura_core_checksum_func_summary_json(
+    ): Short
+    fun uniffi_oura_core_checksum_method_ringsession_cancel(
+    ): Short
+    fun uniffi_oura_core_checksum_method_ringsession_live_heart_rate(
     ): Short
     fun uniffi_oura_core_checksum_method_ringsession_push_frame(
     ): Short
@@ -949,6 +998,10 @@ internal interface UniffiLib : Library {
     fun uniffi_oura_core_checksum_constructor_ringsession_new(
     ): Short
     fun uniffi_oura_core_checksum_method_blewriter_write(
+    ): Short
+    fun uniffi_oura_core_checksum_method_livehrlistener_on_beat(
+    ): Short
+    fun uniffi_oura_core_checksum_method_livehrlistener_on_stage(
     ): Short
     fun uniffi_oura_core_checksum_method_syncprogresslistener_on_progress(
     ): Short
@@ -969,16 +1022,34 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
+    if (lib.uniffi_oura_core_checksum_func_breath_protocols_json() != 40694.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_func_breathe_sessions_json() != 31163.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_oura_core_checksum_func_core_version() != 24695.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_oura_core_checksum_func_quick_summary_json() != 19199.toShort()) {
+    if (lib.uniffi_oura_core_checksum_func_delete_breathe_session() != 21466.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_func_quick_summary_json() != 3685.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_func_record_breathe_session_json() != 3194.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_func_rmssd() != 51404.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_func_summary_json() != 27782.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_method_ringsession_cancel() != 11635.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_method_ringsession_live_heart_rate() != 7676.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_method_ringsession_push_frame() != 19557.toShort()) {
@@ -991,6 +1062,12 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_method_blewriter_write() != 56807.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_method_livehrlistener_on_beat() != 42260.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_method_livehrlistener_on_stage() != 20340.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_method_syncprogresslistener_on_progress() != 32063.toShort()) {
@@ -1195,6 +1272,58 @@ public object FfiConverterDouble: FfiConverter<Double, Double> {
 
     override fun write(value: Double, buf: ByteBuffer) {
         buf.putDouble(value)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterBoolean: FfiConverter<Boolean, Byte> {
+    override fun lift(value: Byte): Boolean {
+        return value.toInt() != 0
+    }
+
+    override fun read(buf: ByteBuffer): Boolean {
+        return lift(buf.get())
+    }
+
+    override fun lower(value: Boolean): Byte {
+        return if (value) 1.toByte() else 0.toByte()
+    }
+
+    override fun allocationSize(value: Boolean) = 1UL
+
+    override fun write(value: Boolean, buf: ByteBuffer) {
+        buf.put(lower(value))
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?> {
+    override fun read(buf: ByteBuffer): kotlin.Double? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterDouble.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Double?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterDouble.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Double?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterDouble.write(value, buf)
+        }
     }
 }
 
@@ -1443,6 +1572,17 @@ private class AndroidSystemCleanable(
 public interface RingSessionInterface {
     
     /**
+     * Interrupts even an idle Rust receive.
+     */
+    fun `cancel`(`reason`: kotlin.String)
+    
+    /**
+     * Stream live heart rate (~1 beat/s) for up to `max_seconds` (≤ 3600), until
+     * [`Self::cancel`] or the link drops.
+     */
+    suspend fun `liveHeartRate`(`keyHex`: kotlin.String, `maxSeconds`: kotlin.UInt, `listener`: LiveHrListener): LiveSummary
+    
+    /**
      * Swift pushes each inbound BLE notification frame here.
      */
     fun `pushFrame`(`data`: kotlin.ByteArray)
@@ -1554,6 +1694,43 @@ open class RingSession: Disposable, AutoCloseable, RingSessionInterface {
 
     
     /**
+     * Interrupts even an idle Rust receive.
+     */override fun `cancel`(`reason`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_oura_core_fn_method_ringsession_cancel(
+        it, FfiConverterString.lower(`reason`),_status)
+}
+    }
+
+    
+    /**
+     * Stream live heart rate (~1 beat/s) for up to `max_seconds` (≤ 3600), until
+     * [`Self::cancel`] or the link drops.
+     */
+    @Throws(SyncException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `liveHeartRate`(`keyHex`: kotlin.String, `maxSeconds`: kotlin.UInt, `listener`: LiveHrListener) : LiveSummary {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_oura_core_fn_method_ringsession_live_heart_rate(
+                thisPtr,
+                FfiConverterString.lower(`keyHex`),FfiConverterUInt.lower(`maxSeconds`),FfiConverterTypeLiveHrListener.lower(`listener`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_oura_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_oura_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_oura_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeLiveSummary.lift(it) },
+        // Error FFI converter
+        SyncException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Swift pushes each inbound BLE notification frame here.
      */override fun `pushFrame`(`data`: kotlin.ByteArray)
         = 
@@ -1632,6 +1809,124 @@ public object FfiConverterTypeRingSession: FfiConverter<RingSession, Pointer> {
 }
 
 
+
+data class LiveBeat (
+    var `tS`: kotlin.Double,
+    var `bpm`: kotlin.UShort,
+    var `ibiMs`: kotlin.UShort,
+    var `isClean`: kotlin.Boolean,
+    var `smoothedBpm`: kotlin.Double?,
+    var `rollingRmssdMs`: kotlin.Double?,
+    var `rsaAmplitudeBpm`: kotlin.Double?,
+    var `totalBeats`: kotlin.UInt,
+    var `cleanBeats`: kotlin.UInt
+) {
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLiveBeat: FfiConverterRustBuffer<LiveBeat> {
+    override fun read(buf: ByteBuffer): LiveBeat {
+        return LiveBeat(
+            FfiConverterDouble.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LiveBeat) = (
+            FfiConverterDouble.allocationSize(value.`tS`) +
+            FfiConverterUShort.allocationSize(value.`bpm`) +
+            FfiConverterUShort.allocationSize(value.`ibiMs`) +
+            FfiConverterBoolean.allocationSize(value.`isClean`) +
+            FfiConverterOptionalDouble.allocationSize(value.`smoothedBpm`) +
+            FfiConverterOptionalDouble.allocationSize(value.`rollingRmssdMs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`rsaAmplitudeBpm`) +
+            FfiConverterUInt.allocationSize(value.`totalBeats`) +
+            FfiConverterUInt.allocationSize(value.`cleanBeats`)
+    )
+
+    override fun write(value: LiveBeat, buf: ByteBuffer) {
+            FfiConverterDouble.write(value.`tS`, buf)
+            FfiConverterUShort.write(value.`bpm`, buf)
+            FfiConverterUShort.write(value.`ibiMs`, buf)
+            FfiConverterBoolean.write(value.`isClean`, buf)
+            FfiConverterOptionalDouble.write(value.`smoothedBpm`, buf)
+            FfiConverterOptionalDouble.write(value.`rollingRmssdMs`, buf)
+            FfiConverterOptionalDouble.write(value.`rsaAmplitudeBpm`, buf)
+            FfiConverterUInt.write(value.`totalBeats`, buf)
+            FfiConverterUInt.write(value.`cleanBeats`, buf)
+    }
+}
+
+data class LiveSummary (
+    var `ended`: kotlin.String,
+    var `durationS`: kotlin.Double,
+    var `totalBeats`: kotlin.UInt,
+    var `cleanBeats`: kotlin.UInt,
+    var `avgBpm`: kotlin.Double?,
+    var `preRmssdMs`: kotlin.Double?,
+    var `postRmssdMs`: kotlin.Double?,
+    var `deltaRmssdMs`: kotlin.Double?,
+    var `meanRsaBpm`: kotlin.Double?,
+    var `summaryJson`: kotlin.String
+) {
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLiveSummary: FfiConverterRustBuffer<LiveSummary> {
+    override fun read(buf: ByteBuffer): LiveSummary {
+        return LiveSummary(
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LiveSummary) = (
+            FfiConverterString.allocationSize(value.`ended`) +
+            FfiConverterDouble.allocationSize(value.`durationS`) +
+            FfiConverterUInt.allocationSize(value.`totalBeats`) +
+            FfiConverterUInt.allocationSize(value.`cleanBeats`) +
+            FfiConverterOptionalDouble.allocationSize(value.`avgBpm`) +
+            FfiConverterOptionalDouble.allocationSize(value.`preRmssdMs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`postRmssdMs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`deltaRmssdMs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`meanRsaBpm`) +
+            FfiConverterString.allocationSize(value.`summaryJson`)
+    )
+
+    override fun write(value: LiveSummary, buf: ByteBuffer) {
+            FfiConverterString.write(value.`ended`, buf)
+            FfiConverterDouble.write(value.`durationS`, buf)
+            FfiConverterUInt.write(value.`totalBeats`, buf)
+            FfiConverterUInt.write(value.`cleanBeats`, buf)
+            FfiConverterOptionalDouble.write(value.`avgBpm`, buf)
+            FfiConverterOptionalDouble.write(value.`preRmssdMs`, buf)
+            FfiConverterOptionalDouble.write(value.`postRmssdMs`, buf)
+            FfiConverterOptionalDouble.write(value.`deltaRmssdMs`, buf)
+            FfiConverterOptionalDouble.write(value.`meanRsaBpm`, buf)
+            FfiConverterString.write(value.`summaryJson`, buf)
+    }
+}
 
 data class SyncReport (
     var `serial`: kotlin.String, 
@@ -1823,6 +2118,74 @@ public object FfiConverterTypeBleWriter: FfiConverterCallbackInterface<BleWriter
 
 
 /**
+ * Receives live-HR progress from [`RingSession::live_heart_rate`].
+ */
+public interface LiveHrListener {
+    
+    fun `onStage`(`stage`: kotlin.String)
+    
+    fun `onBeat`(`beat`: LiveBeat)
+    
+    companion object
+}
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceLiveHrListener {
+    internal object `onStage`: UniffiCallbackInterfaceLiveHrListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`stage`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeLiveHrListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onStage`(
+                    FfiConverterString.lift(`stage`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object `onBeat`: UniffiCallbackInterfaceLiveHrListenerMethod1 {
+        override fun callback(`uniffiHandle`: Long,`beat`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeLiveHrListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onBeat`(
+                    FfiConverterTypeLiveBeat.lift(`beat`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeLiveHrListener.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceLiveHrListener.UniffiByValue(
+        `onStage`,
+        `onBeat`,
+        uniffiFree,
+    )
+
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_oura_core_fn_init_callback_vtable_livehrlistener(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeLiveHrListener: FfiConverterCallbackInterface<LiveHrListener>()
+
+
+
+
+
+/**
  * Swift implements this to receive sync progress. `stage` is a short machine
  * tag ("auth" / "setup" / "sync"); during "sync", `bytes_left` is the ring's
  * own count of event bytes still to transfer (0 = unknown/finished) and
@@ -1915,12 +2278,49 @@ public object FfiConverterSequenceUShort: FfiConverterRustBuffer<List<kotlin.USh
 
 
         /**
+         * The Breathe protocol catalog: `{ protocols: [...], durations_min: [...] }`.
+         */ fun `breathProtocolsJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_oura_core_fn_func_breath_protocols_json(
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Saved Breathe sessions (newest first) from the sidecar next to `db_path`.
+         */ fun `breatheSessionsJson`(`dbPath`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_oura_core_fn_func_breathe_sessions_json(
+        FfiConverterString.lower(`dbPath`),_status)
+}
+    )
+    }
+    
+
+        /**
          * Build/version string — a trivial call to validate the FFI round-trip.
          */ fun `coreVersion`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_oura_core_fn_func_core_version(
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Delete a saved Breathe session; returns whether one was removed.
+         */
+    @Throws(SyncException::class) fun `deleteBreatheSession`(`dbPath`: kotlin.String, `id`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(SyncException) { _status ->
+    UniffiLib.INSTANCE.uniffi_oura_core_fn_func_delete_breathe_session(
+        FfiConverterString.lower(`dbPath`),FfiConverterString.lower(`id`),_status)
 }
     )
     }
@@ -1934,6 +2334,20 @@ public object FfiConverterSequenceUShort: FfiConverterRustBuffer<List<kotlin.USh
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_oura_core_fn_func_quick_summary_json(
         FfiConverterString.lower(`dbPath`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Save one completed Breathe session (≥ 60 s) to the sidecar; returns the stored
+         * record as JSON. Writes `breathe_sessions.json`, never `oura.db`.
+         */
+    @Throws(SyncException::class) fun `recordBreatheSessionJson`(`dbPath`: kotlin.String, `sessionJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(SyncException) { _status ->
+    UniffiLib.INSTANCE.uniffi_oura_core_fn_func_record_breathe_session_json(
+        FfiConverterString.lower(`dbPath`),FfiConverterString.lower(`sessionJson`),_status)
 }
     )
     }

@@ -84,17 +84,27 @@
         <section class="panel" id="live-panel">
           <div class="panel-head">
             <h2><span class="ic" style="--i:url(/icons/heartbeat.svg)"></span>Live heart rate</h2>
-            <button id="live-btn" class="action" title="Stream your heart rate from the ring for a minute">
-              <span id="live-label">Start</span>
-            </button>
+            <div class="panel-head-actions">
+              <button id="breathe-btn" class="action" type="button" title="Guided HRV breathing pacer">
+                <span>Breathe</span>
+              </button>
+              <button id="live-btn" class="action" type="button" title="Stream your heart rate from the ring for a minute">
+                <span id="live-label">Start</span>
+              </button>
+            </div>
           </div>
           <div class="live">
             <div class="live-now">
               <i id="live-dot" class="live-dot" aria-hidden="true"></i>
               <span id="live-bpm" class="live-bpm">—</span><span class="unit">bpm</span>
             </div>
+            <div class="live-bio" id="live-bio">
+              <div><span class="lb-label">60s RMSSD</span><span id="live-rmssd" class="lb-val">—</span></div>
+              <div><span class="lb-label">RSA swing</span><span id="live-rsa" class="lb-val">—</span></div>
+              <div><span class="lb-label">Signal</span><span id="live-quality" class="lb-val">—</span></div>
+            </div>
             <div id="live-spark" class="spark"></div>
-            <p id="live-status" class="live-status" aria-live="polite">Wear the ring, keep your hand near the Mac, then press Start.</p>
+            <p id="live-status" class="live-status" aria-live="polite">Wear the ring and keep your hand still, then press Start — or open Breathe for guided pacing.</p>
           </div>
         </section>
 
@@ -167,6 +177,62 @@
         <button type="submit" id="profile-save" class="btn-primary">Save</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- guided HRV breathing biofeedback -->
+  <dialog id="breathe-dialog" class="dialog breathe-dialog">
+    <div class="breathe-head">
+      <div>
+        <h3>Guided breathing</h3>
+        <p class="breathe-note">Live RMSSD &amp; RSA are short-window (~1 Hz) biofeedback estimates, not comparable to overnight HRV. Nothing is written to <code>oura.db</code>.</p>
+      </div>
+      <button type="button" id="breathe-close" class="btn-text">Close</button>
+    </div>
+    <div class="breathe-controls">
+      <div id="breathe-protocols" class="breathe-pills" role="group" aria-label="Breathing protocol"></div>
+      <p id="breathe-blurb" class="breathe-blurb"></p>
+      <div class="breathe-row">
+        <div id="breathe-durations" class="breathe-pills" role="group" aria-label="Session duration"></div>
+        <label class="breathe-ring-toggle"><input id="breathe-use-ring" type="checkbox" checked> Stream live ring HR</label>
+      </div>
+    </div>
+    <div class="breathe-stage">
+      <div class="breathe-svg-wrap">
+        <svg id="breathe-svg" class="breathe-svg" viewBox="0 0 200 200" aria-hidden="true">
+          <circle class="breathe-ring-guide" cx="100" cy="100" r="88" />
+          <circle id="breathe-topup-ring" class="breathe-ring-topup" cx="100" cy="100" r="76" hidden />
+          <circle id="breathe-halo" class="breathe-halo" cx="100" cy="100" r="88" />
+          <circle id="breathe-vessel" class="breathe-vessel" cx="100" cy="100" r="34" />
+        </svg>
+        <div class="breathe-center">
+          <span id="breathe-phase" class="breathe-phase">Ready</span>
+          <span id="breathe-phase-rem" class="breathe-phase-rem">—</span>
+        </div>
+      </div>
+      <div class="breathe-meta">
+        <span id="breathe-timer">00:00</span>
+        <span id="breathe-cycles">0 breaths</span>
+      </div>
+    </div>
+    <div class="breathe-live-strip">
+      <div><span class="lb-label">BPM</span><span id="breathe-bpm" class="lb-val">—</span></div>
+      <div><span class="lb-label">60s RMSSD</span><span id="breathe-rmssd" class="lb-val">—</span></div>
+      <div><span class="lb-label">20s RSA</span><span id="breathe-rsa" class="lb-val">—</span></div>
+      <div><span class="lb-label">Ring</span><span id="breathe-ring-badge" class="lb-val">Idle</span></div>
+    </div>
+    <div id="breathe-spark" class="breathe-spark"></div>
+    <div class="breathe-actions">
+      <p id="breathe-status-note" class="breathe-status-note" aria-live="polite">Choose a pattern and press Begin.</p>
+      <button type="button" id="breathe-start-btn" class="btn-primary">Begin</button>
+    </div>
+    <section id="breathe-summary" class="breathe-summary" hidden>
+      <h4>Session summary</h4>
+      <p id="breathe-summary-body"></p>
+    </section>
+    <section id="breathe-history-wrap" class="breathe-history-wrap">
+      <h4>Recent sessions</h4>
+      <div id="breathe-history" class="breathe-history"></div>
+    </section>
   </dialog>
 
   <!-- full-page sleep / activity report (shown over the dashboard) -->

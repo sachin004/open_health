@@ -12,7 +12,10 @@
 //! *render* it: web `dashboard/web/app.js`, iOS `apps/ios/OuraApp/OuraApp.swift`. See
 //! `docs/clients.md`.
 
+pub mod biofeedback;
 pub mod hourly_hr;
+#[cfg(feature = "live")]
+pub mod live;
 pub mod research_export;
 pub mod ring_time;
 pub mod sleep_score;

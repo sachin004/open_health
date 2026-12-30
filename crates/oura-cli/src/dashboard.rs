@@ -571,6 +571,8 @@ async fn handle(
         ("POST", "/api/profile")
             | ("POST", "/api/research-marker")
             | ("POST", "/api/bedtime")
+            | ("POST", "/api/breathe-sessions")
+            | ("DELETE", "/api/breathe-sessions")
             | ("POST", "/api/sync")
             | ("POST", "/api/live-hr")
             | ("POST", "/api/feature")
@@ -896,7 +898,42 @@ async fn handle(
             };
             json_resp(&mut sock, &v).await
         }
-        ("POST", "/api/live-hr") => live_hr(&mut sock, &db, &name, key_file.as_deref()).await,
+        ("POST", "/api/live-hr") => live_hr(&mut sock, &db, &name, key_file.as_deref(), query).await,
+        ("GET", "/api/breath-protocols") => {
+            json_resp(&mut sock, &oura_summary::biofeedback::breath_protocols_json()).await
+        }
+        ("GET", "/api/breathe-sessions") => {
+            json_resp(&mut sock, &oura_summary::biofeedback::breathe_sessions_json(&db)).await
+        }
+        ("POST", "/api/breathe-sessions") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let v = match oura_summary::biofeedback::append_breathe_session(&db, &req) {
+                Ok(session) => json!({
+                    "ok": true,
+                    "session": session,
+                    "sessions": oura_summary::biofeedback::read_breathe_sessions(&db),
+                }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            json_resp(&mut sock, &v).await
+        }
+        ("DELETE", "/api/breathe-sessions") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let id = query_param(query, "id")
+                .or_else(|| req["id"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            let v = match oura_summary::biofeedback::delete_breathe_session(&db, &id) {
+                Ok(removed) => json!({
+                    "ok": true,
+                    "removed": removed,
+                    "sessions": oura_summary::biofeedback::read_breathe_sessions(&db),
+                }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            json_resp(&mut sock, &v).await
+        }
         ("POST", "/api/feature") => {
             let req =
                 serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
@@ -1126,21 +1163,30 @@ fn run_sync(db: &Path, name: &str, key_file: Option<&Path>) -> Result<String> {
 /// How long one dashboard live heart-rate session streams (the page can stop it early).
 const LIVE_HR_SECONDS: u64 = 60;
 
-/// Stream live heart rate as newline-delimited JSON while our own `live-hr`
-/// subcommand runs (BLE stays in the CLI, as for sync). Lines: `{"status":"live"}`
-/// once connected, `{"bpm":..,"ibi_ms":..}` per beat, then `{"done":true}` or
-/// `{"error":".."}`; the body ends with the connection. If the page stops early the
-/// child is killed, and the ring leaves live mode on its own within ~20 s.
+/// Stream live heart rate as newline-delimited JSON while our own `live-hr --json`
+/// subcommand runs (BLE stays in the CLI, as for sync). Lines:
+/// `{"status":"connecting"|"auth"|"preparing"|"waiting_for_pulse"|"live"|"stopping"}`,
+/// beat snapshots `{t_s,bpm,ibi_ms,is_clean,smoothed_bpm,rolling_rmssd_ms,rsa_amplitude_bpm,total_beats,clean_beats}`,
+/// then `{"done":true,"ended":"...","summary":{...}}` or `{"error":".."}`.
+///
+/// When the page aborts early we close the child's stdin instead of sending SIGKILL,
+/// so `cmd_live_hr` exits the stream loop cleanly, unsubscribes live HR, and restores
+/// the ring's prior `DAYTIME_HR` mode. SIGKILL is only the 6 s fallback.
 async fn live_hr(
     sock: &mut TcpStream,
     db: &Path,
     name: &str,
     key_file: Option<&Path>,
+    query: &str,
 ) -> Result<()> {
     sock.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
     )
     .await?;
+    let seconds = query_param(query, "seconds")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(LIVE_HR_SECONDS)
+        .clamp(15, 3600);
     let (mut rd, mut wr) = sock.split();
     let Some(key_file) = key_file else {
         let msg = "live heart rate needs the ring's auth key: start the dashboard with --key-file";
@@ -1157,27 +1203,30 @@ async fn live_hr(
         .arg("--key-file")
         .arg(key_file)
         .arg("live-hr")
+        .arg("--json")
         .arg("--seconds")
-        .arg(LIVE_HR_SECONDS.to_string())
+        .arg(seconds.to_string())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("running `oura live-hr`")?;
+        .context("running `oura live-hr --json`")?;
+    let mut child_stdin = child.stdin.take();
     let stderr = child.stderr.take().context("child stderr")?;
     let stderr_task = tokio::spawn(read_stderr_tail(stderr));
     let mut lines = tokio::io::BufReader::new(child.stdout.take().context("child stdout")?).lines();
     let mut probe = [0u8; 1];
-    let session = tokio::time::timeout(std::time::Duration::from_secs(210), async {
+    let mut saw_done = false;
+    let session = tokio::time::timeout(std::time::Duration::from_secs(seconds + 150), async {
         loop {
             tokio::select! {
                 line = lines.next_line() => {
                     let Some(line) = line? else { break };
-                    let msg = if line.starts_with("Streaming live heart rate") {
-                        json!({ "status": "live" })
-                    } else if let Some((bpm, ibi_ms)) = parse_beat_line(&line) {
-                        json!({ "bpm": bpm, "ibi_ms": ibi_ms })
-                    } else { continue };
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                    if msg.get("done").and_then(Value::as_bool) == Some(true) {
+                        saw_done = true;
+                    }
                     send_line(&mut wr, &msg).await?;
                 }
                 n = rd.read(&mut probe) => if matches!(n, Ok(0) | Err(_)) {
@@ -1191,9 +1240,15 @@ async fn live_hr(
     let ok = match session {
         Ok(Ok(ok)) => ok,
         _ => {
-            // Retain the BLE gate until the process is killed and reaped.
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            // Ask the child to tear down cleanly by closing stdin, keeping the BLE
+            // gate held until it finishes restoring DAYTIME_HR (max 6 s).
+            drop(child_stdin.take());
+            let exited =
+                tokio::time::timeout(std::time::Duration::from_secs(6), child.wait()).await;
+            if !matches!(exited, Ok(Ok(_))) {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
             stderr_task.abort();
             return send_line(
                 &mut wr,
@@ -1202,7 +1257,11 @@ async fn live_hr(
             .await;
         }
     };
+    drop(child_stdin.take());
     let stderr = stderr_task.await.unwrap_or_default();
+    if saw_done && ok {
+        return Ok(());
+    }
     let last = if ok {
         json!({ "done": true })
     } else {

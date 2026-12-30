@@ -39,6 +39,7 @@ sealed interface Route {
     data object Profile : Route
     data object SleepDebt : Route
     data class Vital(val kind: VitalKind) : Route
+    data class LiveBreathe(val startOnBreathe: Boolean = false, val returnToVital: Boolean = false) : Route
 }
 
 @Composable
@@ -49,7 +50,12 @@ fun AppNav(vm: SummaryViewModel, ring: RingSync, modifier: Modifier = Modifier) 
     var healthNote by remember { mutableStateOf<String?>(null) }
     var healthExportEnabled by remember { mutableStateOf(HealthExport.isEnabled(context)) }
 
-    BackHandler(enabled = route != Route.Home) { route = Route.Home }
+    BackHandler(enabled = route != Route.Home) {
+        route = when (val cur = route) {
+            is Route.LiveBreathe -> if (cur.returnToVital) Route.Vital(VitalKind.HEART_RATE) else Route.Home
+            else -> Route.Home
+        }
+    }
 
     // Opportunistic refresh on launch and when returning to the app — the same policy as
     // iOS's scenePhase hook, now routed through the same WorkManager worker as every other
@@ -96,6 +102,7 @@ fun AppNav(vm: SummaryViewModel, ring: RingSync, modifier: Modifier = Modifier) 
             onOpenAllDays = { route = Route.AllDays },
             onOpenSleepDebt = { route = Route.SleepDebt },
             onOpenVital = { route = Route.Vital(it) },
+            onOpenLiveBreathe = { route = Route.LiveBreathe(startOnBreathe = true, returnToVital = false) },
             modifier = base,
         )
 
@@ -123,6 +130,16 @@ fun AppNav(vm: SummaryViewModel, ring: RingSync, modifier: Modifier = Modifier) 
             s = s,
             kind = r.kind,
             onBack = { route = Route.Home },
+            onOpenLiveBreathe = if (r.kind == VitalKind.HEART_RATE) {
+                { route = Route.LiveBreathe(startOnBreathe = false, returnToVital = true) }
+            } else null,
+        )
+
+        is Route.LiveBreathe -> LiveBreatheScreen(
+            startOnBreathe = r.startOnBreathe,
+            onBack = {
+                route = if (r.returnToVital) Route.Vital(VitalKind.HEART_RATE) else Route.Home
+            },
         )
 
         Route.Sync -> SyncScreen(

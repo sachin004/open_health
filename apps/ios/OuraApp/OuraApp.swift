@@ -800,6 +800,7 @@ struct RootView: View {
         let args = CommandLine.arguments
         if args.contains("-openSync") { showSync = true }
         if args.contains("-openAllDays") { showAllDays = true }
+        if args.contains("-openBreathe") { showLiveBreathe = true }
         if let index = args.firstIndex(of: "-openDay"), index + 1 < args.count {
             report = ReportSel(day: args[index + 1], sleep: !args.contains("activity"))
         }
@@ -808,6 +809,7 @@ struct RootView: View {
     @State private var showSync = false
     @State private var showProfile = false
     @State private var showSleepDebt = false
+    @State private var showLiveBreathe = false
     @State private var vital: VitalKind?
     @State private var loadGeneration = 0
     @State private var isRefreshingSummary = false
@@ -859,6 +861,7 @@ struct RootView: View {
         }
         .sheet(isPresented: $showProfile) { ProfileSettingsView(profile: s?.profile, onSaved: refreshDerivedData) }
         .sheet(isPresented: $showSleepDebt) { if let debt = s?.sleepDebt { SleepDebtDetail(debt: debt) } }
+        .sheet(isPresented: $showLiveBreathe) { LiveBreatheView(initialTab: .breathe) }
         .sheet(item: $vital) { kind in if let s { VitalTrendView(s: s, kind: kind) } }
         #if TORCH
         .environment(\.dayAnalysis, DayAnalysisContext(summary: s,
@@ -1117,6 +1120,17 @@ struct RootView: View {
                                       detail: latestOxygen.map { latestLabel(date: s.wakeYmd($0)) },
                                       action: { vital = .oxygen })
                         }
+
+                        Button { showLiveBreathe = true } label: {
+                            HStack {
+                                ObsTag("live hr & breathe", icon: "wind")
+                                Spacer()
+                                Text("stream & pace").font(Obs.mono(11)).foregroundStyle(Obs.muted)
+                                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
 
                         if let debt = s.sleepDebt {
                             ObsRule()

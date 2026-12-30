@@ -606,6 +606,19 @@ public protocol RingSessionProtocol : AnyObject {
     func factoryReset(keyHex: String, confirmSerial: String) async throws  -> String
     
     /**
+     * Stream live heart rate (~1 beat/s) for up to `max_seconds` (≤ 3600), until
+     * [`Self::cancel`] or the link drops. `listener` gets stage changes
+     * ("auth" / "preparing" / "waiting_for_pulse" / "live" / "stopping") and one
+     * [`LiveBeat`] per beat with the live biofeedback metrics.
+     *
+     * Never writes to the database. On every exit path (completed, cancelled, link
+     * lost) the ring's live subscription is switched off and its previous daytime-HR
+     * mode restored before this returns. Callers must still flush their BLE writer
+     * before disconnecting so those final writes reach the ring.
+     */
+    func liveHeartRate(keyHex: String, maxSeconds: UInt32, listener: LiveHrListener) async throws  -> LiveSummary
+    
+    /**
      * Pair with a **factory-reset** ring: install a 16-byte app-auth key over the
      * already-connected link and verify it authenticates. This is the on-device
      * equivalent of the desktop `oura pair`, so a ring can be adopted from the phone
@@ -736,6 +749,34 @@ open func factoryReset(keyHex: String, confirmSerial: String)async throws  -> St
             completeFunc: ffi_oura_core_rust_future_complete_rust_buffer,
             freeFunc: ffi_oura_core_rust_future_free_rust_buffer,
             liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeSyncError.lift
+        )
+}
+    
+    /**
+     * Stream live heart rate (~1 beat/s) for up to `max_seconds` (≤ 3600), until
+     * [`Self::cancel`] or the link drops. `listener` gets stage changes
+     * ("auth" / "preparing" / "waiting_for_pulse" / "live" / "stopping") and one
+     * [`LiveBeat`] per beat with the live biofeedback metrics.
+     *
+     * Never writes to the database. On every exit path (completed, cancelled, link
+     * lost) the ring's live subscription is switched off and its previous daytime-HR
+     * mode restored before this returns. Callers must still flush their BLE writer
+     * before disconnecting so those final writes reach the ring.
+     */
+open func liveHeartRate(keyHex: String, maxSeconds: UInt32, listener: LiveHrListener)async throws  -> LiveSummary {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_oura_core_fn_method_ringsession_live_heart_rate(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(keyHex),FfiConverterUInt32.lower(maxSeconds),FfiConverterCallbackInterfaceLiveHrListener.lower(listener)
+                )
+            },
+            pollFunc: ffi_oura_core_rust_future_poll_rust_buffer,
+            completeFunc: ffi_oura_core_rust_future_complete_rust_buffer,
+            freeFunc: ffi_oura_core_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeLiveSummary.lift,
             errorHandler: FfiConverterTypeSyncError.lift
         )
 }
@@ -946,6 +987,212 @@ public func FfiConverterTypePairReport_lift(_ buf: RustBuffer) throws -> PairRep
 #endif
 public func FfiConverterTypePairReport_lower(_ value: PairReport) -> RustBuffer {
     return FfiConverterTypePairReport.lower(value)
+}
+
+
+/**
+ * One live beat plus the biofeedback metrics (see `oura_summary::biofeedback`).
+ */
+public struct LiveBeat {
+    public var tS: Double
+    public var bpm: UInt16
+    public var ibiMs: UInt16
+    public var isClean: Bool
+    public var smoothedBpm: Double?
+    public var rollingRmssdMs: Double?
+    public var rsaAmplitudeBpm: Double?
+    public var totalBeats: UInt32
+    public var cleanBeats: UInt32
+
+    public init(tS: Double, bpm: UInt16, ibiMs: UInt16, isClean: Bool, smoothedBpm: Double?, rollingRmssdMs: Double?, rsaAmplitudeBpm: Double?, totalBeats: UInt32, cleanBeats: UInt32) {
+        self.tS = tS
+        self.bpm = bpm
+        self.ibiMs = ibiMs
+        self.isClean = isClean
+        self.smoothedBpm = smoothedBpm
+        self.rollingRmssdMs = rollingRmssdMs
+        self.rsaAmplitudeBpm = rsaAmplitudeBpm
+        self.totalBeats = totalBeats
+        self.cleanBeats = cleanBeats
+    }
+}
+
+extension LiveBeat: Equatable, Hashable {
+    public static func ==(lhs: LiveBeat, rhs: LiveBeat) -> Bool {
+        if lhs.tS != rhs.tS { return false }
+        if lhs.bpm != rhs.bpm { return false }
+        if lhs.ibiMs != rhs.ibiMs { return false }
+        if lhs.isClean != rhs.isClean { return false }
+        if lhs.smoothedBpm != rhs.smoothedBpm { return false }
+        if lhs.rollingRmssdMs != rhs.rollingRmssdMs { return false }
+        if lhs.rsaAmplitudeBpm != rhs.rsaAmplitudeBpm { return false }
+        if lhs.totalBeats != rhs.totalBeats { return false }
+        if lhs.cleanBeats != rhs.cleanBeats { return false }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(tS)
+        hasher.combine(bpm)
+        hasher.combine(ibiMs)
+        hasher.combine(isClean)
+        hasher.combine(smoothedBpm)
+        hasher.combine(rollingRmssdMs)
+        hasher.combine(rsaAmplitudeBpm)
+        hasher.combine(totalBeats)
+        hasher.combine(cleanBeats)
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveBeat: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveBeat {
+        return try LiveBeat(
+            tS: FfiConverterDouble.read(from: &buf),
+            bpm: FfiConverterUInt16.read(from: &buf),
+            ibiMs: FfiConverterUInt16.read(from: &buf),
+            isClean: FfiConverterBool.read(from: &buf),
+            smoothedBpm: FfiConverterOptionDouble.read(from: &buf),
+            rollingRmssdMs: FfiConverterOptionDouble.read(from: &buf),
+            rsaAmplitudeBpm: FfiConverterOptionDouble.read(from: &buf),
+            totalBeats: FfiConverterUInt32.read(from: &buf),
+            cleanBeats: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveBeat, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.tS, into: &buf)
+        FfiConverterUInt16.write(value.bpm, into: &buf)
+        FfiConverterUInt16.write(value.ibiMs, into: &buf)
+        FfiConverterBool.write(value.isClean, into: &buf)
+        FfiConverterOptionDouble.write(value.smoothedBpm, into: &buf)
+        FfiConverterOptionDouble.write(value.rollingRmssdMs, into: &buf)
+        FfiConverterOptionDouble.write(value.rsaAmplitudeBpm, into: &buf)
+        FfiConverterUInt32.write(value.totalBeats, into: &buf)
+        FfiConverterUInt32.write(value.cleanBeats, into: &buf)
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBeat_lift(_ buf: RustBuffer) throws -> LiveBeat {
+    return try FfiConverterTypeLiveBeat.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBeat_lower(_ value: LiveBeat) -> RustBuffer {
+    return FfiConverterTypeLiveBeat.lower(value)
+}
+
+/**
+ * End-of-stream numbers. `summary_json` is the same object the web dashboard gets,
+ * ready to pass to [`record_breathe_session_json`].
+ */
+public struct LiveSummary {
+    public var ended: String
+    public var durationS: Double
+    public var totalBeats: UInt32
+    public var cleanBeats: UInt32
+    public var avgBpm: Double?
+    public var preRmssdMs: Double?
+    public var postRmssdMs: Double?
+    public var deltaRmssdMs: Double?
+    public var meanRsaBpm: Double?
+    public var summaryJson: String
+
+    public init(ended: String, durationS: Double, totalBeats: UInt32, cleanBeats: UInt32, avgBpm: Double?, preRmssdMs: Double?, postRmssdMs: Double?, deltaRmssdMs: Double?, meanRsaBpm: Double?, summaryJson: String) {
+        self.ended = ended
+        self.durationS = durationS
+        self.totalBeats = totalBeats
+        self.cleanBeats = cleanBeats
+        self.avgBpm = avgBpm
+        self.preRmssdMs = preRmssdMs
+        self.postRmssdMs = postRmssdMs
+        self.deltaRmssdMs = deltaRmssdMs
+        self.meanRsaBpm = meanRsaBpm
+        self.summaryJson = summaryJson
+    }
+}
+
+extension LiveSummary: Equatable, Hashable {
+    public static func ==(lhs: LiveSummary, rhs: LiveSummary) -> Bool {
+        if lhs.ended != rhs.ended { return false }
+        if lhs.durationS != rhs.durationS { return false }
+        if lhs.totalBeats != rhs.totalBeats { return false }
+        if lhs.cleanBeats != rhs.cleanBeats { return false }
+        if lhs.avgBpm != rhs.avgBpm { return false }
+        if lhs.preRmssdMs != rhs.preRmssdMs { return false }
+        if lhs.postRmssdMs != rhs.postRmssdMs { return false }
+        if lhs.deltaRmssdMs != rhs.deltaRmssdMs { return false }
+        if lhs.meanRsaBpm != rhs.meanRsaBpm { return false }
+        if lhs.summaryJson != rhs.summaryJson { return false }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ended)
+        hasher.combine(durationS)
+        hasher.combine(totalBeats)
+        hasher.combine(cleanBeats)
+        hasher.combine(avgBpm)
+        hasher.combine(preRmssdMs)
+        hasher.combine(postRmssdMs)
+        hasher.combine(deltaRmssdMs)
+        hasher.combine(meanRsaBpm)
+        hasher.combine(summaryJson)
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveSummary {
+        return try LiveSummary(
+            ended: FfiConverterString.read(from: &buf),
+            durationS: FfiConverterDouble.read(from: &buf),
+            totalBeats: FfiConverterUInt32.read(from: &buf),
+            cleanBeats: FfiConverterUInt32.read(from: &buf),
+            avgBpm: FfiConverterOptionDouble.read(from: &buf),
+            preRmssdMs: FfiConverterOptionDouble.read(from: &buf),
+            postRmssdMs: FfiConverterOptionDouble.read(from: &buf),
+            deltaRmssdMs: FfiConverterOptionDouble.read(from: &buf),
+            meanRsaBpm: FfiConverterOptionDouble.read(from: &buf),
+            summaryJson: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ended, into: &buf)
+        FfiConverterDouble.write(value.durationS, into: &buf)
+        FfiConverterUInt32.write(value.totalBeats, into: &buf)
+        FfiConverterUInt32.write(value.cleanBeats, into: &buf)
+        FfiConverterOptionDouble.write(value.avgBpm, into: &buf)
+        FfiConverterOptionDouble.write(value.preRmssdMs, into: &buf)
+        FfiConverterOptionDouble.write(value.postRmssdMs, into: &buf)
+        FfiConverterOptionDouble.write(value.deltaRmssdMs, into: &buf)
+        FfiConverterOptionDouble.write(value.meanRsaBpm, into: &buf)
+        FfiConverterString.write(value.summaryJson, into: &buf)
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSummary_lift(_ buf: RustBuffer) throws -> LiveSummary {
+    return try FfiConverterTypeLiveSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSummary_lower(_ value: LiveSummary) -> RustBuffer {
+    return FfiConverterTypeLiveSummary.lower(value)
 }
 
 
@@ -1228,6 +1475,130 @@ extension FfiConverterCallbackInterfaceBleWriter : FfiConverter {
 
 
 /**
+ * Receives live-HR progress from [`RingSession::live_heart_rate`].
+ */
+public protocol LiveHrListener : AnyObject {
+    
+    func onStage(stage: String) 
+    
+    func onBeat(beat: LiveBeat) 
+    
+}
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceLiveHrListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    static var vtable: UniffiVTableCallbackInterfaceLiveHrListener = UniffiVTableCallbackInterfaceLiveHrListener(
+        onStage: { (
+            uniffiHandle: UInt64,
+            stage: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceLiveHrListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onStage(
+                     stage: try FfiConverterString.lift(stage)
+                )
+            }
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onBeat: { (
+            uniffiHandle: UInt64,
+            beat: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceLiveHrListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onBeat(
+                     beat: try FfiConverterTypeLiveBeat.lift(beat)
+                )
+            }
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceLiveHrListener.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface LiveHrListener: handle missing in uniffiFree")
+            }
+        }
+    )
+}
+
+private func uniffiCallbackInitLiveHrListener() {
+    uniffi_oura_core_fn_init_callback_vtable_livehrlistener(&UniffiCallbackInterfaceLiveHrListener.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceLiveHrListener {
+    fileprivate static var handleMap = UniffiHandleMap<LiveHrListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceLiveHrListener : FfiConverter {
+    typealias SwiftType = LiveHrListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+
+
+/**
  * Swift implements this to receive sync progress. `stage` is a short machine
  * tag ("auth" / "setup" / "sync"); during "sync", `bytes_left` is the ring's
  * own count of event bytes still to transfer (0 = unknown/finished) and
@@ -1330,6 +1701,30 @@ extension FfiConverterCallbackInterfaceSyncProgressListener : FfiConverter {
 #endif
     public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
         writeInt(&buf, lower(v))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
     }
 }
 
@@ -1484,6 +1879,25 @@ public func backupDatabase(dbPath: String, destPath: String)throws  -> UInt64 {
 })
 }
 /**
+ * The Breathe protocol catalog: `{ protocols: [...], durations_min: [...] }`.
+ */
+public func breathProtocolsJson() -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_breath_protocols_json($0
+    )
+})
+}
+/**
+ * Saved Breathe sessions (newest first) from the sidecar next to `db_path`.
+ */
+public func breatheSessionsJson(dbPath: String) -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_breathe_sessions_json(
+        FfiConverterString.lower(dbPath),$0
+    )
+})
+}
+/**
  * Build/version string — a trivial call to validate the FFI round-trip.
  */
 public func coreVersion() -> String {
@@ -1496,6 +1910,17 @@ public func databaseIntegrity(dbPath: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
     uniffi_oura_core_fn_func_database_integrity(
         FfiConverterString.lower(dbPath),$0
+    )
+})
+}
+/**
+ * Delete a saved Breathe session; returns whether one was removed.
+ */
+public func deleteBreatheSession(dbPath: String, id: String)throws  -> Bool {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_delete_breathe_session(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(id),$0
     )
 })
 }
@@ -1570,6 +1995,18 @@ public func quickSummaryJson(dbPath: String) -> String {
 })
 }
 /**
+ * Save one completed Breathe session (≥ 60 s) to the sidecar; returns the stored
+ * record as JSON. Writes `breathe_sessions.json`, never `oura.db`.
+ */
+public func recordBreatheSessionJson(dbPath: String, sessionJson: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_record_breathe_session_json(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(sessionJson),$0
+    )
+})
+}
+/**
  * Write the research export (raw per-beat / per-window CSVs for
  * `[start_unix, end_unix)`, see `oura_summary::research_export`) as a ZIP into
  * `out_dir` and return its path. Same bytes as the web dashboard and the CLI.
@@ -1639,10 +2076,19 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_backup_database() != 40677) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_breath_protocols_json() != 40694) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_breathe_sessions_json() != 31163) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_core_version() != 24695) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_database_integrity() != 19533) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_delete_breathe_session() != 21466) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_events_json() != 22398) {
@@ -1655,6 +2101,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_quick_summary_json() != 3685) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_record_breathe_session_json() != 3194) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_research_export() != 56017) {
@@ -1672,6 +2121,9 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_method_ringsession_factory_reset() != 9780) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_method_ringsession_live_heart_rate() != 7676) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_method_ringsession_pair() != 40653) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -1687,11 +2139,18 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_method_blewriter_write() != 56807) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_method_livehrlistener_on_beat() != 42260) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_method_livehrlistener_on_stage() != 20340) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_method_syncprogresslistener_on_progress() != 32063) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitBleWriter()
+    uniffiCallbackInitLiveHrListener()
     uniffiCallbackInitSyncProgressListener()
     return InitializationResult.ok
 }()

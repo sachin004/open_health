@@ -81,6 +81,7 @@ targets:
       - path: RawData.swift
       - path: ResearchExport.swift
       - path: HeartRate.swift
+      - path: LiveBreatheView.swift
       - path: Theme.swift
       - path: BLETransport.swift
       - path: RingSync.swift

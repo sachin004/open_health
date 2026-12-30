@@ -40,6 +40,7 @@ fun RootScreen(
     onOpenAllDays: () -> Unit,
     onOpenSleepDebt: () -> Unit,
     onOpenVital: (VitalKind) -> Unit,
+    onOpenLiveBreathe: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Obs.colors
@@ -101,6 +102,17 @@ fun RootScreen(
         }
 
         item { VitalsGrid(s, onOpenVital) }
+
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenLiveBreathe),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ObsTag("live hr & breathe")
+                Text("stream & pace ›", fontFamily = Obs.mono, fontSize = 12.sp, color = colors.link)
+            }
+        }
 
         s.sleepDebt?.let { debt ->
             item { SleepDebtCard(debt, onOpenSleepDebt) }

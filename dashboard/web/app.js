@@ -2109,76 +2109,648 @@ async function doSync() {
   setTimeout(() => { $("sync-label").textContent = "Sync"; btn.title = "Sync the ring over Bluetooth"; }, 3000);
 }
 
-// ── live heart rate ─────────────────────────────────────────
-// POST /api/live-hr streams newline-delimited JSON while the ring is connected:
-// {"status":"live"}, then {"bpm":..,"ibi_ms":..} per beat, then {"done":true} or
-// {"error":".."}. Aborting the request (Stop) ends the session on the server.
-let LIVE_ABORT = null;
+// ── live heart rate & guided breathing ──────────────────────
+// ── biofeedback pure helpers (tested by tools/test_biofeedback.cjs) ──
+const DEFAULT_BREATH_PROTOCOLS = [
+  {
+    id: "coherence",
+    name: "Resonance 5.5",
+    inhale_s: 5.5,
+    top_up_s: 0,
+    hold_in_s: 0,
+    exhale_s: 5.5,
+    hold_out_s: 0,
+    cycle_s: 11,
+    breaths_per_min: 5.5,
+    default_minutes: 5,
+    blurb: "About 5.5 breaths a minute. Near most people's resonance rate, where the heart-rate swing (RSA) is largest.",
+  },
+  {
+    id: "relax_4_6",
+    name: "Relax 4–6",
+    inhale_s: 4,
+    top_up_s: 0,
+    hold_in_s: 0,
+    exhale_s: 6,
+    hold_out_s: 0,
+    cycle_s: 10,
+    breaths_per_min: 6,
+    default_minutes: 5,
+    blurb: "A longer exhale than inhale, for winding down.",
+  },
+  {
+    id: "box_4",
+    name: "Box 4-4-4-4",
+    inhale_s: 4,
+    top_up_s: 0,
+    hold_in_s: 4,
+    exhale_s: 4,
+    hold_out_s: 4,
+    cycle_s: 16,
+    breaths_per_min: 3.8,
+    default_minutes: 5,
+    blurb: "Equal inhale, hold, exhale and hold. Steadying and easy to follow.",
+  },
+  {
+    id: "unwind_4_7_8",
+    name: "Unwind 4-7-8",
+    inhale_s: 4,
+    top_up_s: 0,
+    hold_in_s: 7,
+    exhale_s: 8,
+    hold_out_s: 0,
+    cycle_s: 19,
+    breaths_per_min: 3.2,
+    default_minutes: 3,
+    blurb: "Long hold and slow exhale. Often used before sleep. Keep sessions short.",
+  },
+  {
+    id: "phys_sigh",
+    name: "Physiological sigh",
+    inhale_s: 2,
+    top_up_s: 1,
+    hold_in_s: 0,
+    exhale_s: 6,
+    hold_out_s: 0,
+    cycle_s: 9,
+    breaths_per_min: 6.7,
+    default_minutes: 3,
+    blurb: "Two inhales through the nose (the second a short top-up), then a long exhale.",
+  },
+];
+
+const PHASE_LABELS = {
+  inhale: "Inhale",
+  top_up: "Top-up inhale",
+  hold_in: "Hold",
+  exhale: "Exhale",
+  hold_out: "Hold",
+};
+
+function pacerState(proto, tS) {
+  const cycle = Math.max(
+    0.1,
+    (proto.inhale_s || 0) +
+      (proto.top_up_s || 0) +
+      (proto.hold_in_s || 0) +
+      (proto.exhale_s || 0) +
+      (proto.hold_out_s || 0),
+  );
+  const t = Math.max(0, tS);
+  const cycles = Math.floor(t / cycle);
+  let x = t - cycles * cycle;
+  const fullAfterInhale = (proto.top_up_s || 0) > 0 ? 0.8 : 1.0;
+  const phases = [
+    ["inhale", proto.inhale_s || 0, 0, fullAfterInhale],
+    ["top_up", proto.top_up_s || 0, fullAfterInhale, 1],
+    ["hold_in", proto.hold_in_s || 0, 1, 1],
+    ["exhale", proto.exhale_s || 0, 1, 0],
+    ["hold_out", proto.hold_out_s || 0, 0, 0],
+  ];
+  for (const [phase, len, from, to] of phases) {
+    if (len <= 0) continue;
+    if (x < len) {
+      const progress = x / len;
+      const eased = 0.5 - 0.5 * Math.cos(Math.PI * progress);
+      return {
+        phase,
+        label: PHASE_LABELS[phase] || phase,
+        progress,
+        fullness: from + (to - from) * eased,
+        phaseRemainingS: len - x,
+        cycles,
+      };
+    }
+    x -= len;
+  }
+  return {
+    phase: "inhale",
+    label: "Inhale",
+    progress: 0,
+    fullness: 0,
+    phaseRemainingS: proto.inhale_s || 0,
+    cycles: cycles + 1,
+  };
+}
+
+function parseLiveNdjsonChunk(carry, chunk) {
+  const combined = (carry || "") + (chunk || "");
+  const messages = [];
+  let buf = combined;
+  let nl;
+  while ((nl = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    try {
+      messages.push(JSON.parse(line));
+    } catch (_) {
+      // ignore malformed fragment
+    }
+  }
+  return { messages, carry: buf };
+}
+
+function formatLiveBioSummary(summary) {
+  if (!summary || !summary.total_beats) {
+    return "No beats captured. Make sure the ring is on your finger.";
+  }
+  const parts = [`${summary.clean_beats ?? summary.total_beats}/${summary.total_beats} clean`];
+  if (summary.avg_bpm != null) parts.push(`avg ${Math.round(summary.avg_bpm)} bpm`);
+  if (summary.pre_rmssd_ms != null && summary.post_rmssd_ms != null) {
+    const d = summary.delta_rmssd_ms ?? summary.post_rmssd_ms - summary.pre_rmssd_ms;
+    const sign = d >= 0 ? "+" : "";
+    parts.push(`RMSSD ${Math.round(summary.pre_rmssd_ms)} → ${Math.round(summary.post_rmssd_ms)} ms (${sign}${d.toFixed(1)})`);
+  }
+  if (summary.mean_rsa_bpm != null) parts.push(`RSA ${summary.mean_rsa_bpm.toFixed(1)} bpm`);
+  return parts.join(" · ");
+}
+// ── end biofeedback pure helpers ──
+
+let LIVE_SESSION = null;
 
 function liveHint(msg) {
   msg = msg || "";
   if (/no matching|not found|no device|no ring/i.test(msg))
-    return "Couldn't find your ring. Keep it on your finger, close to the Mac, and try again.";
+    return "Couldn't find your ring. Keep it on your finger, close to this computer, and try again.";
   if (/key|auth|unauthor/i.test(msg))
     return "The ring needs its auth key. Start the dashboard with --key-file.";
+  if (/busy/i.test(msg)) return "Ring is busy with another operation. Try again in a moment.";
   return "Live heart rate failed: " + msg;
 }
 
-function liveSummary(beats) {
-  if (!beats.length) return "No beats captured. Make sure the ring is on your finger.";
-  const avg = Math.round(beats.reduce((a, b) => a + b, 0) / beats.length);
-  return `${beats.length} beats · avg ${avg} · min ${Math.min(...beats)} · max ${Math.max(...beats)} bpm`;
+function liveStageLabel(stage) {
+  switch (stage) {
+    case "connecting": return "Connecting to ring…";
+    case "auth": return "Authenticating…";
+    case "preparing": return "Preparing sensor…";
+    case "waiting_for_pulse": return "Waiting for pulse… keep your hand still.";
+    case "live": return "Live. Beats appear as the ring detects them.";
+    case "stopping": return "Restoring ring mode…";
+    default: return stage || "Working…";
+  }
 }
 
-async function toggleLive() {
-  if (LIVE_ABORT) { LIVE_ABORT.abort(); return; }
-  const abort = (LIVE_ABORT = new AbortController());
+function pulseLiveEl(el) {
+  if (!el) return;
+  el.classList.remove("beat");
+  void el.offsetWidth;
+  el.classList.add("beat");
+}
+
+function formatClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function resetLiveReadouts(keepSpark) {
+  $("live-bpm").textContent = "—";
+  $("live-rmssd").textContent = "—";
+  $("live-rsa").textContent = "—";
+  $("live-quality").textContent = "—";
+  if (!keepSpark) $("live-spark").innerHTML = "";
+}
+
+function applyBeatToUi(m, beats) {
+  const shownBpm = Math.round(m.smoothed_bpm ?? m.bpm);
+  const rmssdTxt = m.rolling_rmssd_ms != null ? `${Math.round(m.rolling_rmssd_ms)} ms` : "warming up";
+  const rsaTxt = m.rsa_amplitude_bpm != null ? `${m.rsa_amplitude_bpm.toFixed(1)} bpm` : "warming up";
+  const qualTxt = m.total_beats ? `${m.clean_beats ?? m.total_beats}/${m.total_beats} clean` : "—";
+  $("live-bpm").textContent = shownBpm;
+  $("live-rmssd").textContent = rmssdTxt;
+  $("live-rsa").textContent = rsaTxt;
+  $("live-quality").textContent = qualTxt;
+  if (beats.length) {
+    $("live-spark").innerHTML = sparkline(beats.slice(-60));
+  }
+  if (m.is_clean !== false) pulseLiveEl($("live-dot"));
+  const badge = $("breathe-ring-badge");
+  if ($("breathe-dialog").open) {
+    $("breathe-bpm").textContent = shownBpm;
+    $("breathe-rmssd").textContent = rmssdTxt;
+    $("breathe-rsa").textContent = rsaTxt;
+    badge.textContent = "Live";
+    if (beats.length) $("breathe-spark").innerHTML = sparkline(beats.slice(-60));
+    if (m.is_clean !== false) pulseLiveEl($("breathe-halo"));
+  }
+}
+
+function startLiveStream(seconds = 60) {
+  if (LIVE_SESSION) return LIVE_SESSION;
+  const abort = new AbortController();
   const beats = [];
+  const session = {
+    abort,
+    seconds,
+    beats,
+    stage: "connecting",
+    summary: null,
+    lastBeat: null,
+    preRmssd: null,
+    lastRmssd: null,
+    rsaSum: 0,
+    rsaN: 0,
+    totalBeats: 0,
+    cleanBeats: 0,
+    donePromise: null,
+    stop() { abort.abort(); },
+  };
+  LIVE_SESSION = session;
   const status = $("live-status");
   $("live-btn").classList.add("live-on");
   $("live-label").textContent = "Stop";
-  $("live-bpm").textContent = "—";
-  $("live-spark").innerHTML = "";
-  status.textContent = "Connecting to the ring… keep your hand near the Mac (up to 2 min).";
-  let end = null;
-  try {
-    const r = await fetch("/api/live-hr", { method: "POST", headers: { ...DASH_HEADERS }, signal: abort.signal });
-    if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
-    const reader = r.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        if (!line.trim()) continue;
-        const m = JSON.parse(line);
-        if (m.status === "live") status.textContent = "Live. Beats appear as the ring detects them.";
-        else if (m.bpm != null) {
-          beats.push(m.bpm);
-          $("live-bpm").textContent = m.bpm;
-          $("live-spark").innerHTML = sparkline(beats.slice(-60));
-          status.textContent = liveSummary(beats);
-          const dot = $("live-dot");
-          dot.classList.remove("beat");
-          void dot.offsetWidth; // restart the pulse animation
-          dot.classList.add("beat");
-        } else if (m.error) end = liveHint(m.error);
-        else if (m.done) end = beats.length ? "Done. " + liveSummary(beats) : liveSummary(beats);
+  resetLiveReadouts(false);
+  status.textContent = "Connecting to the ring… keep your hand still (up to 2 min).";
+  if ($("breathe-dialog").open) $("breathe-ring-badge").textContent = "Connecting…";
+
+  session.donePromise = (async () => {
+    let end = null;
+    try {
+      const r = await fetch(`/api/live-hr?seconds=${encodeURIComponent(seconds)}`, {
+        method: "POST",
+        headers: { ...DASH_HEADERS },
+        signal: abort.signal,
+      });
+      if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let carry = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const parsed = parseLiveNdjsonChunk(carry, dec.decode(value, { stream: true }));
+        carry = parsed.carry;
+        for (const m of parsed.messages) {
+          if (m.status) {
+            session.stage = m.status;
+            const txt = liveStageLabel(m.status);
+            status.textContent = txt;
+            if ($("breathe-dialog").open) {
+              $("breathe-ring-badge").textContent =
+                m.status === "live" ? "Live" : m.status === "waiting_for_pulse" ? "Waiting…" : "Connecting…";
+            }
+          } else if (m.bpm != null) {
+            session.stage = "live";
+            session.lastBeat = m;
+            session.totalBeats = m.total_beats ?? session.totalBeats + 1;
+            if (m.is_clean !== false) {
+              beats.push(m.bpm);
+              session.cleanBeats = m.clean_beats ?? beats.length;
+            }
+            if (m.rolling_rmssd_ms != null) {
+              if (session.preRmssd == null && (m.t_s == null || m.t_s >= 55)) {
+                session.preRmssd = m.rolling_rmssd_ms;
+              }
+              session.lastRmssd = m.rolling_rmssd_ms;
+            }
+            if (m.rsa_amplitude_bpm != null) {
+              session.rsaSum += m.rsa_amplitude_bpm;
+              session.rsaN += 1;
+            }
+            applyBeatToUi(m, beats);
+            status.textContent = `${session.cleanBeats}/${session.totalBeats} clean beats · IBI ${m.ibi_ms} ms`;
+          } else if (m.error) {
+            end = liveHint(m.error);
+          } else if (m.done) {
+            session.summary = m.summary || null;
+            end = session.summary
+              ? "Done. " + formatLiveBioSummary(session.summary)
+              : beats.length
+                ? `Done. ${beats.length} beats captured.`
+                : "No beats captured. Make sure the ring is on your finger.";
+          }
+        }
+      }
+    } catch (e) {
+      if (e.name === "AbortError") {
+        if (!session.summary && session.totalBeats > 0) {
+          const dur = session.lastBeat?.t_s ?? 0;
+          const canCompare = dur >= 120 && session.preRmssd != null && session.lastRmssd != null;
+          session.summary = {
+            duration_s: dur,
+            total_beats: session.totalBeats,
+            clean_beats: session.cleanBeats,
+            min_bpm: beats.length ? Math.min(...beats) : null,
+            max_bpm: beats.length ? Math.max(...beats) : null,
+            avg_bpm: beats.length ? Math.round((beats.reduce((a, b) => a + b, 0) / beats.length) * 10) / 10 : null,
+            pre_rmssd_ms: canCompare ? session.preRmssd : null,
+            post_rmssd_ms: canCompare ? session.lastRmssd : null,
+            delta_rmssd_ms: canCompare ? Math.round((session.lastRmssd - session.preRmssd) * 10) / 10 : null,
+            mean_rsa_bpm: session.rsaN > 0 ? Math.round((session.rsaSum / session.rsaN) * 10) / 10 : null,
+          };
+        }
+        end = session.summary
+          ? "Stopped. " + formatLiveBioSummary(session.summary)
+          : "Stopped.";
+      } else {
+        end = "Couldn't reach the local dashboard server.";
+      }
+    } finally {
+      status.textContent = end || (beats.length ? `${beats.length} beats captured.` : "Stopped.");
+      if (LIVE_SESSION === session) LIVE_SESSION = null;
+      $("live-btn").classList.remove("live-on");
+      $("live-label").textContent = "Start";
+      if ($("breathe-dialog").open && !BREATHE.active) {
+        $("breathe-ring-badge").textContent = $("breathe-use-ring").checked ? "Idle" : "Visual only";
       }
     }
-  } catch (e) {
-    if (e.name === "AbortError") end = beats.length ? "Stopped. " + liveSummary(beats) : "Stopped.";
-    else end = "Couldn't reach the local dashboard server.";
+    return session.summary;
+  })();
+  return session;
+}
+
+async function toggleLive() {
+  if (LIVE_SESSION) {
+    LIVE_SESSION.stop();
+    return;
   }
-  status.textContent = end || liveSummary(beats);
-  LIVE_ABORT = null;
-  $("live-btn").classList.remove("live-on");
-  $("live-label").textContent = "Start";
+  startLiveStream(60);
+}
+
+// ── guided breathing modal ──────────────────────────────────
+const BREATHE = {
+  protocols: DEFAULT_BREATH_PROTOCOLS.slice(),
+  durationsMin: [3, 5, 10, 15, 0],
+  protocolId: "coherence",
+  durationMin: 5,
+  active: false,
+  startedAtMs: 0,
+  startedUnix: 0,
+  raf: 0,
+  cycles: 0,
+  ownedStream: false,
+};
+
+function currentBreathProtocol() {
+  return BREATHE.protocols.find((p) => p.id === BREATHE.protocolId) || BREATHE.protocols[0];
+}
+
+function renderBreathControls() {
+  const protoWrap = $("breathe-protocols");
+  protoWrap.innerHTML = "";
+  for (const p of BREATHE.protocols) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "breathe-pill" + (p.id === BREATHE.protocolId ? " on" : "");
+    btn.textContent = p.name;
+    btn.disabled = BREATHE.active;
+    btn.addEventListener("click", () => {
+      BREATHE.protocolId = p.id;
+      BREATHE.durationMin = p.default_minutes ?? BREATHE.durationMin;
+      renderBreathControls();
+    });
+    protoWrap.append(btn);
+  }
+  const proto = currentBreathProtocol();
+  $("breathe-blurb").textContent = `${proto.blurb} (${proto.breaths_per_min || (60 / proto.cycle_s).toFixed(1)} breaths/min)`;
+  $("breathe-topup-ring").hidden = !(proto.top_up_s > 0);
+
+  const durWrap = $("breathe-durations");
+  durWrap.innerHTML = "";
+  for (const m of BREATHE.durationsMin) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "breathe-pill" + (m === BREATHE.durationMin ? " on" : "");
+    btn.textContent = m === 0 ? "Open" : `${m}m`;
+    btn.disabled = BREATHE.active;
+    btn.addEventListener("click", () => {
+      BREATHE.durationMin = m;
+      renderBreathControls();
+    });
+    durWrap.append(btn);
+  }
+  $("breathe-use-ring").disabled = BREATHE.active;
+  if (!BREATHE.active) {
+    $("breathe-ring-badge").textContent = $("breathe-use-ring").checked
+      ? LIVE_SESSION ? "Live" : "Ready"
+      : "Visual only";
+  }
+}
+
+function renderBreatheHistory(sessions) {
+  const wrap = $("breathe-history");
+  wrap.innerHTML = "";
+  if (!sessions || !sessions.length) {
+    const empty = document.createElement("p");
+    empty.className = "breathe-status-note";
+    empty.textContent = "No saved sessions yet (sessions ≥ 60 s are saved automatically).";
+    wrap.append(empty);
+    return;
+  }
+  for (const s of sessions) {
+    const row = document.createElement("div");
+    row.className = "breathe-history-row";
+    const main = document.createElement("div");
+    main.className = "bh-main";
+    const title = document.createElement("span");
+    title.className = "bh-title";
+    const when = s.started_unix ? new Date(s.started_unix * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    title.textContent = `${s.protocol_name || s.protocol_id} · ${formatClock(s.duration_s || 0)} · ${when}`;
+    const meta = document.createElement("span");
+    meta.className = "bh-meta";
+    if (s.visual_only || !s.summary) {
+      meta.textContent = `Visual only · ${s.breaths_completed || 0} breaths`;
+    } else {
+      const sum = s.summary;
+      const bits = [`${s.breaths_completed || 0} breaths`];
+      if (sum.pre_rmssd_ms != null && sum.post_rmssd_ms != null) {
+        const d = sum.delta_rmssd_ms ?? sum.post_rmssd_ms - sum.pre_rmssd_ms;
+        bits.push(`RMSSD ${Math.round(sum.pre_rmssd_ms)} → ${Math.round(sum.post_rmssd_ms)} ms (${d >= 0 ? "+" : ""}${d.toFixed(1)})`);
+      }
+      if (sum.avg_bpm != null) bits.push(`avg ${Math.round(sum.avg_bpm)} bpm`);
+      meta.textContent = bits.join(" · ");
+    }
+    main.append(title, meta);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "breathe-del";
+    del.textContent = "Delete";
+    del.dataset.delSession = s.id;
+    del.addEventListener("click", async () => {
+      try {
+        const r = await fetch(`/api/breathe-sessions?id=${encodeURIComponent(s.id)}`, {
+          method: "DELETE",
+          headers: { ...DASH_HEADERS },
+        });
+        const j = await r.json();
+        if (j.ok) renderBreatheHistory(j.sessions || []);
+      } catch (_) {}
+    });
+    row.append(main, del);
+    wrap.append(row);
+  }
+}
+
+async function loadBreatheData() {
+  try {
+    const [pResp, sResp] = await Promise.all([
+      fetch("/api/breath-protocols"),
+      fetch("/api/breathe-sessions"),
+    ]);
+    if (pResp.ok) {
+      const pJson = await pResp.json();
+      if (Array.isArray(pJson.protocols) && pJson.protocols.length) {
+        BREATHE.protocols = pJson.protocols;
+      }
+      if (Array.isArray(pJson.durations_min) && pJson.durations_min.length) {
+        BREATHE.durationsMin = pJson.durations_min;
+      }
+    }
+    if (sResp.ok) {
+      const sJson = await sResp.json();
+      renderBreatheHistory(sJson.sessions || []);
+    }
+  } catch (_) {
+    renderBreatheHistory([]);
+  }
+  renderBreathControls();
+}
+
+function updateBreatheVisual(elapsedS) {
+  const proto = currentBreathProtocol();
+  const st = pacerState(proto, elapsedS);
+  BREATHE.cycles = st.cycles;
+  const r = 34 + st.fullness * 52;
+  $("breathe-vessel").setAttribute("r", r.toFixed(1));
+  $("breathe-phase").textContent = st.label;
+  $("breathe-phase-rem").textContent = st.phaseRemainingS.toFixed(1);
+  const targetS = BREATHE.durationMin > 0 ? BREATHE.durationMin * 60 : 0;
+  $("breathe-timer").textContent = targetS > 0 ? formatClock(Math.max(0, targetS - elapsedS)) : formatClock(elapsedS);
+  $("breathe-cycles").textContent = `${st.cycles} ${st.cycles === 1 ? "breath" : "breaths"}`;
+  $("breathe-start-btn").textContent = elapsedS >= 60 ? "Finish & save" : "Stop";
+}
+
+function breatheFrame(nowMs) {
+  if (!BREATHE.active) return;
+  const elapsedS = (nowMs - BREATHE.startedAtMs) / 1000;
+  updateBreatheVisual(elapsedS);
+  if (BREATHE.durationMin > 0 && elapsedS >= BREATHE.durationMin * 60) {
+    finishBreathe(false);
+    return;
+  }
+  BREATHE.raf = requestAnimationFrame(breatheFrame);
+}
+
+async function finishBreathe(manualStop) {
+  if (!BREATHE.active) return;
+  BREATHE.active = false;
+  if (BREATHE.raf) {
+    cancelAnimationFrame(BREATHE.raf);
+    BREATHE.raf = 0;
+  }
+  const elapsedS = Math.max(0, (performance.now() - BREATHE.startedAtMs) / 1000);
+  const proto = currentBreathProtocol();
+  const useRing = $("breathe-use-ring").checked;
+  let summary = null;
+  if (BREATHE.ownedStream && LIVE_SESSION) {
+    const active = LIVE_SESSION;
+    active.stop();
+    try {
+      summary = await Promise.race([
+        active.donePromise,
+        new Promise((resolve) => setTimeout(() => resolve(active.summary), 2000)),
+      ]);
+    } catch (_) {
+      summary = active.summary;
+    }
+    BREATHE.ownedStream = false;
+  } else if (useRing && LIVE_SESSION) {
+    summary = LIVE_SESSION.summary;
+  }
+
+  $("breathe-start-btn").textContent = "Begin";
+  $("breathe-phase").textContent = elapsedS >= 60 ? "Complete" : "Stopped";
+  $("breathe-phase-rem").textContent = "—";
+  renderBreathControls();
+
+  const sumBox = $("breathe-summary");
+  const sumBody = $("breathe-summary-body");
+  if (elapsedS < 60) {
+    sumBox.hidden = false;
+    sumBody.textContent = `${proto.name} ran for ${formatClock(elapsedS)}. Sessions under 60 s are not saved.`;
+    $("breathe-status-note").textContent = manualStop ? "Session stopped." : "Session ended.";
+    return;
+  }
+
+  const payload = {
+    started_unix: BREATHE.startedUnix,
+    protocol_id: proto.id,
+    duration_s: Math.round(elapsedS * 10) / 10,
+    breaths_completed: BREATHE.cycles,
+    visual_only: !useRing || !summary,
+    summary: useRing && summary ? summary : null,
+  };
+  let savedNote = "Saved to breathe_sessions.json.";
+  try {
+    const r = await fetch("/api/breathe-sessions", {
+      method: "POST",
+      headers: { ...DASH_HEADERS },
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json();
+    if (j.ok) renderBreatheHistory(j.sessions || []);
+    else savedNote = `Not saved: ${j.error || "server error"}`;
+  } catch (_) {
+    savedNote = "Could not save session to local server.";
+  }
+
+  const bits = [`${proto.name} · ${formatClock(elapsedS)} · ${BREATHE.cycles} breaths`];
+  if (useRing && summary) bits.push(formatLiveBioSummary(summary));
+  else if (useRing) bits.push("No ring summary captured (saved as visual only).");
+  else bits.push("Visual only.");
+  bits.push(savedNote);
+  sumBody.textContent = bits.join(" · ");
+  sumBox.hidden = false;
+  $("breathe-status-note").textContent = "Ready for another session.";
+}
+
+function startOrStopBreathe() {
+  if (BREATHE.active) {
+    finishBreathe(true);
+    return;
+  }
+  const proto = currentBreathProtocol();
+  const useRing = $("breathe-use-ring").checked;
+  const targetS = BREATHE.durationMin > 0 ? BREATHE.durationMin * 60 : 3600;
+  $("breathe-summary").hidden = true;
+  BREATHE.active = true;
+  BREATHE.startedAtMs = performance.now();
+  BREATHE.startedUnix = Math.floor(Date.now() / 1000);
+  BREATHE.cycles = 0;
+  BREATHE.ownedStream = false;
+
+  if (useRing) {
+    if (!LIVE_SESSION) {
+      startLiveStream(Math.min(3600, Math.max(60, targetS)));
+      BREATHE.ownedStream = true;
+    } else if (LIVE_SESSION.seconds < targetS) {
+      LIVE_SESSION.stop();
+      startLiveStream(Math.min(3600, Math.max(60, targetS)));
+      BREATHE.ownedStream = true;
+    }
+    $("breathe-status-note").textContent = "Follow the circle. Ring biofeedback updates each beat.";
+  } else {
+    $("breathe-bpm").textContent = "—";
+    $("breathe-rmssd").textContent = "—";
+    $("breathe-rsa").textContent = "—";
+    $("breathe-spark").innerHTML = "";
+    $("breathe-ring-badge").textContent = "Visual only";
+    $("breathe-status-note").textContent = "Visual-only pacing (ring stays disconnected).";
+  }
+  renderBreathControls();
+  updateBreatheVisual(0);
+  BREATHE.raf = requestAnimationFrame(breatheFrame);
+}
+
+function openBreathe() {
+  const dlg = $("breathe-dialog");
+  if (!dlg.open) dlg.showModal();
+  loadBreatheData();
+}
+
+function closeBreathe() {
+  if (BREATHE.active) finishBreathe(true);
+  $("breathe-dialog").close();
 }
 
 // ── load ────────────────────────────────────────────────────
@@ -2235,6 +2807,14 @@ async function load() {
 
 $("sync-btn").addEventListener("click", doSync);
 $("live-btn").addEventListener("click", toggleLive);
+$("breathe-btn").addEventListener("click", openBreathe);
+$("breathe-close").addEventListener("click", closeBreathe);
+$("breathe-start-btn").addEventListener("click", startOrStopBreathe);
+$("breathe-use-ring").addEventListener("change", renderBreathControls);
+$("breathe-dialog").addEventListener("cancel", (e) => {
+  e.preventDefault();
+  closeBreathe();
+});
 $("profile-btn").addEventListener("click", openProfile);
 $("profile-form").addEventListener("submit", saveProfile);
 $("profile-cancel").addEventListener("click", () => $("profile-dialog").close());

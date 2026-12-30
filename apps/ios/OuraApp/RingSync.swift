@@ -292,6 +292,16 @@ final class RingWriter: BleWriter, @unchecked Sendable {
         }
         lock.unlock()
     }
+
+    /// Wait for every already-enqueued GATT write to finish before closing the link.
+    func flush() async {
+        let pending: Task<Void, Never> = {
+            lock.lock()
+            defer { lock.unlock() }
+            return tail
+        }()
+        _ = await pending.value
+    }
 }
 
 /// Bridges Rust sync-progress callbacks (arriving on a tokio thread) onto the
@@ -470,8 +480,12 @@ final class RingSync: ObservableObject {
 
     private static let preferredPeripheralKey = "ring.peripheral-uuid"
 
+    static var savedPreferredPeripheralID: UUID? {
+        UserDefaults.standard.string(forKey: preferredPeripheralKey).flatMap(UUID.init(uuidString:))
+    }
+
     private var preferredPeripheralID: UUID? {
-        UserDefaults.standard.string(forKey: Self.preferredPeripheralKey).flatMap(UUID.init(uuidString:))
+        Self.savedPreferredPeripheralID
     }
 
     private func rememberPeripheral(_ id: UUID?) {

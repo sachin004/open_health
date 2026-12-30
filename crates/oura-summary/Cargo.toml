@@ -14,6 +14,15 @@ serde_json = "1"
 anyhow = "1"
 rusqlite = "0.31"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+# `live` feature: the transport-generic live-HR stream (desktop + phones).
+oura-link = { git = "https://github.com/Th0rgal/open_oura", rev = "ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f", default-features = false, optional = true }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"], optional = true }
+
+[features]
+default = []
+live = ["dep:oura-link", "dep:tokio"]
 
 [dev-dependencies]
 rusqlite = "0.31"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "rt-multi-thread"] }
+async-trait = "0.1"

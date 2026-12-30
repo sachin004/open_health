@@ -124,7 +124,12 @@ enum class VitalPeriod(val label: String, val days: Int?) {
 }
 
 @Composable
-fun VitalTrendScreen(s: Summary, kind: VitalKind, onBack: () -> Unit) {
+fun VitalTrendScreen(
+    s: Summary,
+    kind: VitalKind,
+    onBack: () -> Unit,
+    onOpenLiveBreathe: (() -> Unit)? = null,
+) {
     val colors = Obs.colors
     var period by remember { mutableStateOf(VitalPeriod.D30) }
     val all = remember(s, kind) { kind.series(s) }
@@ -149,6 +154,27 @@ fun VitalTrendScreen(s: Summary, kind: VitalKind, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Text(kind.caption, fontFamily = Obs.prose, fontSize = 14.sp, color = colors.ink2)
+            if (kind == VitalKind.HEART_RATE && onOpenLiveBreathe != null) {
+                Column(
+                    Modifier.fillMaxWidth().obsCard(padding = 14.dp).clickable(onClick = onOpenLiveBreathe),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ObsTag("live hr & breathe")
+                        Text("›", fontFamily = Obs.mono, fontSize = 14.sp, color = colors.muted)
+                    }
+                    Text(
+                        "stream ~1 hz beats or run paced hrv breathing",
+                        fontFamily = Obs.prose,
+                        fontSize = 13.sp,
+                        color = colors.ink2,
+                    )
+                }
+            }
             Segmented(
                 options = VitalPeriod.entries.map { it.label },
                 selectedIndex = VitalPeriod.entries.indexOf(period),

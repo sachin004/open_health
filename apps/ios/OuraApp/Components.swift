@@ -265,6 +265,7 @@ struct VitalTrendView: View {
     let kind: VitalKind
     @Environment(\.dismiss) private var dismiss
     @State private var period: VitalPeriod = .d30
+    @State private var showLiveBreathe = false
 
     private var all: [DatedVital] { kind.series(in: s) }
 
@@ -295,8 +296,24 @@ struct VitalTrendView: View {
                         Text(kind.caption).font(Obs.prose(14)).foregroundStyle(Obs.ink2)
                             .fixedSize(horizontal: false, vertical: true)
                         // Heart rate is the one vital with all-day coverage, so it gets
-                        // the hour-by-hour range view above the nightly trend.
+                        // the live biofeedback entry and the hour-by-hour range view above
+                        // the nightly trend.
                         if kind == .heartRate {
+                            Button { showLiveBreathe = true } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ObsTag("live hr & breathe", icon: "wind")
+                                        Text("Stream ~1 Hz beats or run guided HRV breathing.")
+                                            .font(Obs.prose(13)).foregroundStyle(Obs.ink2)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12)).foregroundStyle(Obs.muted)
+                                }
+                                .obsCard(padding: 14)
+                            }
+                            .buttonStyle(.plain)
+                            .sheet(isPresented: $showLiveBreathe) { LiveBreatheView() }
                             HourlyHeartRateSection()
                             ObsTag("nightly resting", icon: "moon.fill")
                         }

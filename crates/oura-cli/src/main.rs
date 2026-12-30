@@ -126,6 +126,11 @@ enum Command {
         /// Also print every raw notification frame (for diagnosing the stream).
         #[arg(long)]
         raw: bool,
+        /// Emit newline-delimited JSON (stages, beats with live HRV metrics, and a
+        /// final summary) instead of text. Closing stdin stops the stream cleanly,
+        /// which is how the dashboard ends a session.
+        #[arg(long)]
+        json: bool,
     },
     /// Show stored event counts from the database (offline).
     Events,
@@ -493,7 +498,9 @@ async fn main() -> Result<()> {
         Command::Info => cmd_info(&cli, &key).await,
         Command::Sync { no_sync_time, .. } => cmd_sync(&cli, &key, !*no_sync_time).await,
         Command::Latest => cmd_latest(&cli, &key).await,
-        Command::LiveHr { seconds, raw } => cmd_live_hr(&cli, &key, *seconds, *raw).await,
+        Command::LiveHr { seconds, raw, json } => {
+            cmd_live_hr(&cli, &key, *seconds, *raw, *json).await
+        }
         Command::Accel { seconds } => cmd_accel(&cli, &key, *seconds).await,
         Command::SleepAnalyze { force } => cmd_sleep_analyze(&cli, &key, *force).await,
         Command::Viz { port, minutes } => {
@@ -1260,28 +1267,107 @@ async fn cmd_latest(cli: &Cli, key: &Option<[u8; 16]>) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_live_hr(cli: &Cli, key: &Option<[u8; 16]>, seconds: u64, raw: bool) -> Result<()> {
-    let client = connect(cli).await?;
-    maybe_auth(&client, key).await?;
-    let serial = client.serial().await.unwrap_or_else(|_| "unknown".into());
-    let store = open_store_or_warn(&cli.db);
-
-    println!("Streaming live heart rate for {seconds}s (Ctrl-C to stop early)...");
-    let mut count = 0u32;
-    client
-        .live_heart_rate(Duration::from_secs(seconds), raw, |s| {
-            count += 1;
-            println!("  {} bpm (IBI {} ms)", s.bpm, s.ibi_ms);
-            if let Some(store) = &store {
-                let _ = store.insert_reading(&serial, "heart_rate_live", s.bpm as f64, "bpm");
-            }
-        })
-        .await?;
-
-    if count == 0 {
-        println!("No beats captured. Make sure the ring is worn.");
+/// Stream live heart rate. Nothing is written to the database: live beats are a
+/// view, not a record (history comes from the ring's own sync). The stream always
+/// ends with the ring's live mode torn down and its previous daytime-HR mode
+/// restored, whether it completes, is interrupted (Ctrl-C / stdin closed) or the
+/// link drops.
+async fn cmd_live_hr(
+    cli: &Cli,
+    key: &Option<[u8; 16]>,
+    seconds: u64,
+    raw: bool,
+    json_out: bool,
+) -> Result<()> {
+    use oura_summary::live::{stream_live_hr, LiveEvent};
+    let emit = |v: serde_json::Value| {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{v}");
+        let _ = out.flush();
+    };
+    if json_out {
+        emit(serde_json::json!({ "status": "connecting" }));
     }
+    let client = connect(cli).await?;
+    if json_out {
+        emit(serde_json::json!({ "status": "auth" }));
+    }
+    maybe_auth(&client, key).await?;
+    if raw {
+        // Mirror raw frames to stderr for protocol debugging.
+        let mut rx = client.transport().subscribe();
+        tokio::spawn(async move {
+            while let Ok(frame) = rx.recv().await {
+                eprintln!("raw notify: {}", hex::encode(&frame));
+            }
+        });
+    }
+
+    let stop = async move {
+        if json_out {
+            // The dashboard closes our stdin to stop; Ctrl-C works either way.
+            let stdin_closed = async {
+                let mut buf = [0u8; 64];
+                let mut stdin = tokio::io::stdin();
+                loop {
+                    match tokio::io::AsyncReadExt::read(&mut stdin, &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            };
+            tokio::select! {
+                _ = stdin_closed => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+
+    if !json_out {
+        println!("Streaming live heart rate for {seconds}s (Ctrl-C to stop early)...");
+    }
+    let result = stream_live_hr(&client, Duration::from_secs(seconds.max(1)), stop, |event| {
+        match (event, json_out) {
+            (LiveEvent::Stage(s), true) => emit(serde_json::json!({ "status": s })),
+            (LiveEvent::Beat(b), true) => emit(b.to_json()),
+            (LiveEvent::Stage("waiting_for_pulse"), false) => {
+                println!("  waiting for a pulse (keep the ring snug and your hand still)...")
+            }
+            (LiveEvent::Stage(_), false) => {}
+            (LiveEvent::Beat(b), false) => {
+                let mut line = format!("  {} bpm (IBI {} ms)", b.bpm, b.ibi_ms);
+                if !b.is_clean {
+                    line.push_str(" [artefact]");
+                }
+                if let Some(r) = b.rolling_rmssd_ms {
+                    line.push_str(&format!("  rmssd {r:.0} ms"));
+                }
+                println!("{line}");
+            }
+        }
+    })
+    .await;
     let _ = client.transport().disconnect().await;
+    let (summary, end) = result?;
+    if json_out {
+        emit(serde_json::json!({ "done": true, "ended": end.as_str(), "summary": summary.to_json() }));
+        // tokio's stdin reader is a blocking thread the runtime would wait on at
+        // shutdown; the session is fully torn down, so leave now.
+        std::process::exit(0);
+    } else if summary.total_beats == 0 {
+        println!("No beats captured. Make sure the ring is worn.");
+    } else {
+        println!(
+            "{} beats ({} clean), avg {} bpm, ended: {}",
+            summary.total_beats,
+            summary.clean_beats,
+            summary.avg_bpm.map(|b| format!("{b:.0}")).unwrap_or_else(|| "-".into()),
+            end.as_str()
+        );
+    }
     Ok(())
 }
 

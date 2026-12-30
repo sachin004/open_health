@@ -614,6 +614,165 @@ impl RingSession {
             result = self.factory_reset_inner(key_hex, confirm_serial) => result,
         }
     }
+
+    /// Stream live heart rate (~1 beat/s) for up to `max_seconds` (≤ 3600), until
+    /// [`Self::cancel`] or the link drops. `listener` gets stage changes
+    /// ("auth" / "preparing" / "waiting_for_pulse" / "live" / "stopping") and one
+    /// [`LiveBeat`] per beat with the live biofeedback metrics.
+    ///
+    /// Never writes to the database. On every exit path (completed, cancelled, link
+    /// lost) the ring's live subscription is switched off and its previous daytime-HR
+    /// mode restored before this returns. Callers must still flush their BLE writer
+    /// before disconnecting so those final writes reach the ring.
+    pub async fn live_heart_rate(
+        &self,
+        key_hex: String,
+        max_seconds: u32,
+        listener: Box<dyn LiveHrListener>,
+    ) -> Result<LiveSummary, SyncError> {
+        let mut stop = self.stop.subscribe();
+        if let Some(reason) = stop.borrow().clone() {
+            return Err(SyncError::Interrupted { reason });
+        }
+        let key = parse_key(&key_hex)
+            .ok_or_else(|| SyncError::Failed("auth key must be 32 hex chars".into()))?;
+        let client = OuraClient::new(FfiTransport {
+            tx: self.tx.clone(),
+            writer: self.writer.clone(),
+        });
+        listener.on_stage("auth".into());
+        // Auth may be interrupted outright: nothing has been changed on the ring yet.
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return Err(SyncError::Interrupted {
+                reason: stop.borrow().clone().unwrap_or_else(|| "cancelled".into()) }),
+            r = client.authenticate(&key) => {
+                r.map_err(|e| SyncError::Failed(format!("authenticating: {e}")))?;
+            }
+        }
+        // From here on cancellation only *ends* the loop; teardown always runs.
+        let mut stop_rx = self.stop.subscribe();
+        let stopped = async move {
+            while stop_rx.borrow().is_none() {
+                if stop_rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
+        let (summary, end) = oura_summary::live::stream_live_hr(
+            &client,
+            std::time::Duration::from_secs(max_seconds.clamp(10, 3600) as u64),
+            stopped,
+            |event| match event {
+                oura_summary::live::LiveEvent::Stage(s) => listener.on_stage(s.into()),
+                oura_summary::live::LiveEvent::Beat(b) => listener.on_beat(LiveBeat::from(b)),
+            },
+        )
+        .await
+        .map_err(|e| SyncError::Failed(e.to_string()))?;
+        Ok(LiveSummary::from_parts(summary, end.as_str()))
+    }
+}
+
+/// Receives live-HR progress from [`RingSession::live_heart_rate`].
+#[uniffi::export(callback_interface)]
+pub trait LiveHrListener: Send + Sync {
+    fn on_stage(&self, stage: String);
+    fn on_beat(&self, beat: LiveBeat);
+}
+
+/// One live beat plus the biofeedback metrics (see `oura_summary::biofeedback`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LiveBeat {
+    pub t_s: f64,
+    pub bpm: u16,
+    pub ibi_ms: u16,
+    pub is_clean: bool,
+    pub smoothed_bpm: Option<f64>,
+    pub rolling_rmssd_ms: Option<f64>,
+    pub rsa_amplitude_bpm: Option<f64>,
+    pub total_beats: u32,
+    pub clean_beats: u32,
+}
+
+impl From<oura_summary::biofeedback::LiveBeatSnapshot> for LiveBeat {
+    fn from(b: oura_summary::biofeedback::LiveBeatSnapshot) -> Self {
+        Self {
+            t_s: b.t_s,
+            bpm: b.bpm,
+            ibi_ms: b.ibi_ms,
+            is_clean: b.is_clean,
+            smoothed_bpm: b.smoothed_bpm,
+            rolling_rmssd_ms: b.rolling_rmssd_ms,
+            rsa_amplitude_bpm: b.rsa_amplitude_bpm,
+            total_beats: b.total_beats,
+            clean_beats: b.clean_beats,
+        }
+    }
+}
+
+/// End-of-stream numbers. `summary_json` is the same object the web dashboard gets,
+/// ready to pass to [`record_breathe_session_json`].
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LiveSummary {
+    /// "completed" | "stopped" | "link_lost"
+    pub ended: String,
+    pub duration_s: f64,
+    pub total_beats: u32,
+    pub clean_beats: u32,
+    pub avg_bpm: Option<f64>,
+    pub pre_rmssd_ms: Option<f64>,
+    pub post_rmssd_ms: Option<f64>,
+    pub delta_rmssd_ms: Option<f64>,
+    pub mean_rsa_bpm: Option<f64>,
+    pub summary_json: String,
+}
+
+impl LiveSummary {
+    fn from_parts(s: oura_summary::biofeedback::LiveSessionSummary, ended: &str) -> Self {
+        Self {
+            ended: ended.into(),
+            duration_s: s.duration_s,
+            total_beats: s.total_beats,
+            clean_beats: s.clean_beats,
+            avg_bpm: s.avg_bpm,
+            pre_rmssd_ms: s.pre_rmssd_ms,
+            post_rmssd_ms: s.post_rmssd_ms,
+            delta_rmssd_ms: s.delta_rmssd_ms,
+            mean_rsa_bpm: s.mean_rsa_bpm,
+            summary_json: s.to_json().to_string(),
+        }
+    }
+}
+
+/// The Breathe protocol catalog: `{ protocols: [...], durations_min: [...] }`.
+#[uniffi::export]
+pub fn breath_protocols_json() -> String {
+    oura_summary::biofeedback::breath_protocols_json().to_string()
+}
+
+/// Saved Breathe sessions (newest first) from the sidecar next to `db_path`.
+#[uniffi::export]
+pub fn breathe_sessions_json(db_path: String) -> String {
+    oura_summary::biofeedback::breathe_sessions_json(std::path::Path::new(&db_path)).to_string()
+}
+
+/// Save one completed Breathe session (≥ 60 s) to the sidecar; returns the stored
+/// record as JSON. Writes `breathe_sessions.json`, never `oura.db`.
+#[uniffi::export]
+pub fn record_breathe_session_json(db_path: String, session_json: String) -> Result<String, SyncError> {
+    let v: serde_json::Value =
+        serde_json::from_str(&session_json).map_err(|e| SyncError::Failed(format!("session json: {e}")))?;
+    oura_summary::biofeedback::append_breathe_session(std::path::Path::new(&db_path), &v)
+        .map(|r| r.to_string())
+        .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// Delete a saved Breathe session; returns whether one was removed.
+#[uniffi::export]
+pub fn delete_breathe_session(db_path: String, id: String) -> Result<bool, SyncError> {
+    oura_summary::biofeedback::delete_breathe_session(std::path::Path::new(&db_path), &id)
+        .map_err(|e| SyncError::Failed(e.to_string()))
 }
 
 impl RingSession {
@@ -1023,6 +1182,175 @@ mod tests {
             "protocol error: extended history request failed with result code 0xff"
         ));
         assert!(!is_rejected_history_cursor("BLE link lost mid-batch"));
+    }
+
+    #[test]
+    fn breathe_protocols_and_sessions_round_trip_over_ffi() {
+        let cat: serde_json::Value = serde_json::from_str(&breath_protocols_json()).unwrap();
+        assert_eq!(cat["protocols"].as_array().unwrap().len(), 5);
+
+        let dir = std::env::temp_dir().join(format!("oura-core-breathe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+        let db_str = db.to_string_lossy().into_owned();
+
+        let short = json!({
+            "started_unix": 1_700_000_000,
+            "protocol_id": "box_4",
+            "duration_s": 45,
+        });
+        assert!(record_breathe_session_json(db_str.clone(), short.to_string()).is_err());
+
+        let first = record_breathe_session_json(
+            db_str.clone(),
+            json!({
+                "started_unix": 1_700_000_000,
+                "protocol_id": "coherence",
+                "duration_s": 300,
+                "breaths_completed": 27,
+                "summary": {
+                    "duration_s": 300.0,
+                    "total_beats": 300,
+                    "clean_beats": 295,
+                    "pre_rmssd_ms": 28.0,
+                    "post_rmssd_ms": 40.5,
+                    "delta_rmssd_ms": 12.5,
+                    "mean_rsa_bpm": 8.2
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let first_id = serde_json::from_str::<serde_json::Value>(&first).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let second = record_breathe_session_json(
+            db_str.clone(),
+            json!({
+                "started_unix": 1_700_050_000,
+                "protocol_id": "phys_sigh",
+                "duration_s": 180,
+                "visual_only": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let second_id = serde_json::from_str::<serde_json::Value>(&second).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let listed: serde_json::Value =
+            serde_json::from_str(&breathe_sessions_json(db_str.clone())).unwrap();
+        let sessions = listed["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0]["id"], second_id);
+        assert_eq!(sessions[1]["id"], first_id);
+        assert!(!db.exists(), "breathe history must never create oura.db");
+
+        assert!(delete_breathe_session(db_str.clone(), first_id).unwrap());
+        let listed_after: serde_json::Value =
+            serde_json::from_str(&breathe_sessions_json(db_str)).unwrap();
+        assert_eq!(listed_after["sessions"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn live_heart_rate_cancellation_runs_teardown_and_preserves_off() {
+        struct MockLiveWriter {
+            session: Mutex<Option<Arc<RingSession>>>,
+            writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+        impl BleWriter for MockLiveWriter {
+            fn write(&self, data: Vec<u8>) {
+                self.writes.lock().unwrap().push(data.clone());
+                let Some(s) = self.session.lock().unwrap().clone() else {
+                    return;
+                };
+                if data.len() >= 3 && data[0] == 0x2f {
+                    match data[2] {
+                        // Auth nonce request -> return 15-byte nonce.
+                        0x2b => {
+                            let mut resp = vec![0x2f, 0x10, 0x2c];
+                            resp.extend_from_slice(&[0x11; 15]);
+                            s.push_frame(resp);
+                        }
+                        // Authenticate -> AuthResult::Success (0x00).
+                        0x2d => s.push_frame(vec![0x2f, 0x02, 0x2e, 0x00]),
+                        // Feature status -> DAYTIME_HR currently OFF (0x00).
+                        0x20 => s.push_frame(vec![0x2f, 0x06, 0x21, data[3], 0x00, 0, 0, 0]),
+                        // Set feature mode -> ack OK, and emit a live beat when CONNECTED_LIVE.
+                        0x22 => {
+                            s.push_frame(vec![0x2f, 0x03, 0x23, data[3], 0x00]);
+                            if data.get(4) == Some(&0x03) {
+                                s.push_frame(vec![
+                                    0x2f, 0x0f, 0x28, 0x02, 0x01, 0x02, 0, 0, 0xdd, 0x12, 0, 0, 0,
+                                    0, 0x42, 0x0c, 0x7f,
+                                ]);
+                            }
+                        }
+                        // Set feature subscription -> ack OK.
+                        0x26 => s.push_frame(vec![0x2f, 0x03, 0x27, data[3], 0x00]),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        struct StopOnBeat {
+            session: Mutex<Option<Arc<RingSession>>>,
+            beats: AtomicU32,
+        }
+        impl LiveHrListener for StopOnBeat {
+            fn on_stage(&self, _: String) {}
+            fn on_beat(&self, _: LiveBeat) {
+                self.beats.fetch_add(1, Ordering::Relaxed);
+                if let Some(s) = self.session.lock().unwrap().clone() {
+                    s.cancel("user stopped".into());
+                }
+            }
+        }
+
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::new(MockLiveWriter {
+            session: Mutex::new(None),
+            writes: writes.clone(),
+        });
+        struct ArcWriter(Arc<MockLiveWriter>);
+        impl BleWriter for ArcWriter {
+            fn write(&self, data: Vec<u8>) {
+                self.0.write(data);
+            }
+        }
+        let session = RingSession::new(Box::new(ArcWriter(writer.clone())));
+        *writer.session.lock().unwrap() = Some(session.clone());
+
+        let listener = Box::new(StopOnBeat {
+            session: Mutex::new(Some(session.clone())),
+            beats: AtomicU32::new(0),
+        });
+        let summary = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            session.live_heart_rate(
+                "0123456789abcdef0123456789abcdef".into(),
+                60,
+                listener,
+            ),
+        )
+        .await
+        .expect("live stream timed out")
+        .expect("live stream failed");
+
+        assert_eq!(summary.ended, "stopped");
+        assert!(summary.total_beats >= 1);
+        let w = writes.lock().unwrap();
+        let n = w.len();
+        assert!(n >= 2, "expected teardown frames, got {w:?}");
+        assert_eq!(w[n - 2], vec![0x2f, 0x03, 0x26, 0x02, 0x00]);
+        assert_eq!(w[n - 1], vec![0x2f, 0x03, 0x22, 0x02, 0x00]);
     }
 }
 

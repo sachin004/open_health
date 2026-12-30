@@ -77,6 +77,16 @@ class SyncEngine(private val context: Context) {
 
         fun isRunning(): Boolean = runLock.isLocked
 
+        /** Share the single-flight BLE lock with foreground Live HR streaming. */
+        internal suspend fun <T> tryWithBleLock(block: suspend () -> T): T? {
+            if (!runLock.tryLock()) return null
+            return try {
+                block()
+            } finally {
+                runLock.unlock()
+            }
+        }
+
         internal fun isAuthenticationFailure(message: String): Boolean {
             val s = message.lowercase()
             return s.contains("authentication failed") || s.contains("ring rejected auth")
@@ -406,5 +416,11 @@ internal class RingWriter(
                 }
             }
         }
+    }
+
+    /** Wait for every already-enqueued GATT write to finish before closing the link. */
+    suspend fun flush() {
+        val pending = synchronized(lock) { tail }
+        pending.join()
     }
 }

@@ -2335,11 +2335,14 @@ name = "oura-summary"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "oura-analysis",
+ "oura-link",
  "oura-protocol",
  "oura-store",
  "rusqlite",
  "serde_json",
+ "tokio",
  "zip",
 ]
 

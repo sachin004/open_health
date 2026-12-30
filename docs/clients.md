@@ -59,6 +59,7 @@ metric there once and both clients receive it in the JSON.
 | Steps / active calories / **distance** | activity report stats | activity day stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | `AllDaysScreen` → `DayReportScreen` | day keys | — |
 | Device & data health | `renderDevice` | device section | device section | `device`, `streams` | — |
+| **Live HR & guided Breathe biofeedback** | `startLiveStream` / `openBreathe` (`app.js`), `/api/live-hr`, `/api/breath-protocols`, `/api/breathe-sessions` | `LiveBreatheView.swift` (`LiveHrController`, `BreathePacer`) | `ui/LiveBreatheScreen.kt`, `ble/LiveHrController.kt` | `oura_summary::biofeedback`, `breathe_sessions.json` sidecar (zero `oura.db` writes) | — |
 
 ## The day is one unit — pair night + activity by *wake date*
 
@@ -84,11 +85,15 @@ longest in-bed night for a morning so a nap doesn't shadow the real sleep.
   as bottom sheets / full-screen destinations, the web as stacked `<dialog>`s. Android
   substitutes the platform serif and monospace families for New York and SF Mono, which do not
   exist there.
-- **BLE sync**: both native clients sync **natively** — `RingSync.swift` (CoreBluetooth
+- **BLE sync & live HR streaming**: both native clients sync **natively** — `RingSync.swift` (CoreBluetooth
   `BLETransport`) and `ble/SyncEngine.kt` (`BluetoothGatt` `BleTransport`, wrapped by a
   WorkManager `RingSyncWorker`) drive the Rust `RingSession` FFI (`oura-core`) to
   authenticate + drain into a writable DB. The web
-  dashboard has **no** BLE; it reads a DB produced by the desktop `oura sync`. All of them
+  dashboard has **no** BLE; it reads a DB produced by the desktop `oura sync`. Live HR (~1 Hz)
+  runs on all three platforms through the shared `oura_summary::live::stream_live_hr` loop
+  (via `oura live-hr --json` with stdin-EOF teardown on web/desktop, and `RingSession::live_heart_rate`
+  plus `RingWriter.flush()` on iOS and Android), restoring the ring's prior `DAYTIME_HR` mode on
+  every exit path and never writing to `oura.db`. All of them
   ultimately run the SAME `oura-link` `OuraClient<T: Transport>` over a different transport
   (btleplug on desktop, CoreBluetooth-over-FFI on iOS, BluetoothGatt-over-FFI on Android).
   Ring 5 history payloads are coalesced into 32 KB chunks before crossing UniFFI;
@@ -145,6 +150,12 @@ which is why Oura's own app has no per-night HRV trend either.
   import for height and weight (plus date of birth and biological sex on iOS), plus optional
   export of workouts (add/remove as detections change), sleep stages, heart rate, HRV,
   resting HR, steps, calories, and distance.
+
+### Native-only, not on the web dashboard
+
+- **Breathe phase-transition haptics**: optional gentle taps on each inhale/hold/exhale
+  transition exist on iOS (`UIImpactFeedbackGenerator`) and Android (`HapticFeedbackConstants.CLOCK_TICK`),
+  since browsers do not offer consistent cross-platform haptic feedback.
 
 ### Android-specific divergences (deliberate, not bugs)
 
